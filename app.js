@@ -1265,6 +1265,15 @@
     $app.innerHTML = '<div class="loading">加载中…</div>';
     try { await loadData(); route(); }
     catch (e) { $app.innerHTML = `<div class="loading"><div style="text-align:center">题库加载失败<br><small>${esc(e.message)}</small><br><small>请用 GitHub Pages 或本地服务器打开</small></div></div>`; }
-    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+      // 有新版本接管页面时自动刷新一次，免得新旧文件混用
+      const hadController = !!navigator.serviceWorker.controller;
+      let reloaded = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
+      navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+        reg.update();
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update(); });
+      }).catch(() => {});
+    }
   })();
 })();
