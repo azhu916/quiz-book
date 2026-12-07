@@ -62,7 +62,7 @@ for (const group of ['general', 'special']) {
           const bare = stripRuby(t);
           if (name === '解析') { // 解析主要是中文，只检查「」里的日语
             for (const m of bare.matchAll(/「([^」]*)」/g)) if (KANJI.test(m[1]) && KANA.test(m[1])) warn(f, `${at} 解析中「${m[1]}」的汉字没有注音`);
-          } else if (KANJI.test(bare)) warn(f, `${at} ${name}有汉字没有 {漢字|かな} 注音：${t}`);
+          } else if (KANA.test(t) && KANJI.test(bare)) warn(f, `${at} ${name}有汉字没有 {漢字|かな} 注音：${t}`);
         }
       }
     });
