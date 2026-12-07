@@ -342,3 +342,25 @@ rt { font-size: .48em; color: var(--ink-2); font-family: var(--sans); font-weigh
 .hide-rt rt { visibility: hidden; }
 .qcard:not(.revealed) .rt-hold rt { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* ---------- 商店 ---------- */
+.home-actions { grid-template-columns: repeat(4, 1fr); }
+.home-actions .pbox { font-size: 12px; }
+.items { gap: 6px; }
+.item-chip { font-size: 13px; padding: 2px 5px 2px 4px; }
+.shop-list { display: grid; gap: 12px; }
+.shop-item { display: flex; align-items: center; gap: 12px; padding: 10px 12px; }
+.shop-item > svg { width: 30px; height: 30px; flex: none; }
+.shop-item .meta { flex: 1; min-width: 0; }
+.shop-item .meta b { display: block; font-family: var(--pixel); font-weight: 400; font-size: 16px; }
+.shop-item .meta small { color: var(--ink-3); font-size: 12px; }
+.buy { display: flex; align-items: center; gap: 4px; font-family: var(--pixel); font-size: 15px; padding: 6px 10px; background: var(--gold-soft); box-shadow: inset 0 0 0 2px var(--gold); }
+.buy svg { width: 16px; height: 16px; }
+.owned { font-family: var(--pixel); font-size: 13px; color: var(--green); }
+.theme-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.theme { padding: 8px 2px 6px; display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 13px; }
+.theme.on { background: var(--green-soft); }
+.theme .sw { display: flex; width: 34px; height: 18px; box-shadow: 0 0 0 2px var(--edge); }
+.theme .sw i { flex: 1; }
+.theme small { display: flex; align-items: center; gap: 2px; font-family: var(--pixel); font-size: 11px; color: var(--ink-3); }
+.theme small svg { width: 10px; height: 10px; }

@@ -11,15 +11,17 @@
     get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
   };
-  const DEFAULT_SETTINGS = { furigana: 'always', autoSpeak: false, roundSize: 20, sfx: true, haptics: true };
+  const DEFAULT_SETTINGS = { furigana: 'always', autoSpeak: false, roundSize: 20, sfx: true, haptics: true, sound: 'soft' };
   let settings = Object.assign({}, DEFAULT_SETTINGS, LS.get('kb.settings', {}));
   let progress = LS.get('kb.progress', {});   // 题目 key -> {b 盒子, d 到期, c 对, w 错, t}
   let days = LS.get('kb.days', {});           // 日期 -> 答题数
   let stats = Object.assign({ correct: 0, answered: 0, seconds: 0, rounds: 0, perfect: 0 }, LS.get('kb.stats', {}));
   let pet = LS.get('kb.pet', null) || newPet();
   function newPet() {
-    return { items: { stick: 3, snack: 1, dry: 0 }, cats: { nico: { n: 1, aff: 0, at: Date.now() } }, seen: { nico: true }, giftDay: '', fav: 'nico', pets: {} };
+    return { items: { stick: 3, snack: 1, dry: 0 }, coins: 30, deco: { owned: {} }, cats: { nico: { n: 1, aff: 0, at: Date.now() } }, seen: { nico: true }, giftDay: '', fav: 'nico', pets: {} };
   }
+  if (pet.coins == null) pet.coins = 30;
+  if (!pet.deco) pet.deco = { owned: {} };
   const saveSettings = () => LS.set('kb.settings', settings);
   const saveProgress = () => { LS.set('kb.progress', progress); LS.set('kb.days', days); LS.set('kb.stats', stats); };
   const savePet = () => LS.set('kb.pet', pet);
@@ -126,7 +128,8 @@
   // ================================================================ 音效 / 震动 / 动效
   const AC = window.AudioContext || window.webkitAudioContext;
   let ac = null;
-  function tone(notes, { type = 'square', gain = 0.05, gap = 0.08, dur = 0.12 } = {}) {
+  // sweep：音高从 f*sweep 滑到 f（水泡音效用）
+  function tone(notes, { type = 'sine', gain = 0.05, gap = 0.08, dur = 0.12, sweep = 0 } = {}) {
     if (!settings.sfx || !AC) return;
     try {
       ac = ac || new AC();
@@ -134,26 +137,65 @@
       const t0 = ac.currentTime;
       notes.forEach((f, i) => {
         const o = ac.createOscillator(), g = ac.createGain();
-        o.type = type; o.frequency.value = f;
+        o.type = type;
         const t = t0 + i * gap;
-        g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(gain, t + 0.008);
+        if (sweep) { o.frequency.setValueAtTime(f * sweep, t); o.frequency.exponentialRampToValueAtTime(f, t + dur * 0.7); }
+        else o.frequency.value = f;
+        g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(gain, t + 0.01);
         g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
         o.connect(g).connect(ac.destination); o.start(t); o.stop(t + dur + 0.02);
       });
     } catch {}
   }
-  const buzz = p => { if (settings.haptics && navigator.vibrate && (!navigator.userActivation || navigator.userActivation.hasBeenActive)) navigator.vibrate(p); };
-  const fx = {
-    tap() { tone([1200], { gain: 0.025, dur: 0.03 }); buzz(8); },
-    correct() { tone([988, 1319], { gain: 0.05, gap: 0.07, dur: 0.14 }); buzz(18); },
-    combo() { tone([784, 988, 1175, 1568], { gain: 0.045, gap: 0.06, dur: 0.12 }); buzz([12, 40, 12]); },
-    wrong() { tone([196, 147], { type: 'triangle', gain: 0.12, gap: 0.1, dur: 0.18 }); buzz([40, 50, 40]); },
-    finish() { tone([523, 659, 784, 1047], { gain: 0.045, gap: 0.09, dur: 0.22 }); buzz([20, 60, 20]); },
-    meow() { tone([880, 1175, 988], { type: 'triangle', gain: 0.09, gap: 0.07, dur: 0.12 }); },
-    purr() { tone([110, 98, 110, 98], { type: 'sawtooth', gain: 0.025, gap: 0.09, dur: 0.1 }); buzz([10, 30, 10, 30, 10]); },
-    win() { tone([659, 784, 1047, 1319, 1568], { gain: 0.05, gap: 0.08, dur: 0.18 }); buzz([20, 40, 20, 40, 60]); },
-    fail() { tone([392, 330, 262], { type: 'triangle', gain: 0.1, gap: 0.12, dur: 0.16 }); },
+  // 四种音效风格，设置里可切换
+  const SOUND_PACKS = {
+    soft: { name: '木琴', s: {
+      tap: [[523], { gain: 0.035, dur: 0.07 }],
+      correct: [[659, 880], { gain: 0.08, gap: 0.09, dur: 0.28 }],
+      combo: [[523, 659, 784, 1047], { gain: 0.07, gap: 0.07, dur: 0.28 }],
+      wrong: [[311, 262], { gain: 0.08, gap: 0.12, dur: 0.28 }],
+      finish: [[523, 659, 784, 1047], { gain: 0.07, gap: 0.11, dur: 0.45 }],
+      meow: [[740, 880, 659], { gain: 0.06, gap: 0.08, dur: 0.16 }],
+      purr: [[130, 123, 130, 123], { type: 'triangle', gain: 0.04, gap: 0.1, dur: 0.12 }],
+      win: [[523, 659, 784, 1047, 1319], { gain: 0.07, gap: 0.09, dur: 0.35 }],
+      fail: [[392, 330, 262], { gain: 0.07, gap: 0.13, dur: 0.28 }] } },
+    bubble: { name: '水泡', s: {
+      tap: [[420], { gain: 0.06, dur: 0.06, sweep: 0.55 }],
+      correct: [[520, 780], { gain: 0.09, gap: 0.08, dur: 0.12, sweep: 0.5 }],
+      combo: [[520, 650, 780, 1040], { gain: 0.08, gap: 0.06, dur: 0.12, sweep: 0.5 }],
+      wrong: [[200, 160], { gain: 0.1, gap: 0.12, dur: 0.16, sweep: 1.8 }],
+      finish: [[520, 650, 780, 1040], { gain: 0.08, gap: 0.09, dur: 0.14, sweep: 0.5 }],
+      meow: [[700, 900], { gain: 0.07, gap: 0.1, dur: 0.14, sweep: 0.6 }],
+      purr: [[140, 140, 140], { gain: 0.05, gap: 0.1, dur: 0.09, sweep: 0.7 }],
+      win: [[520, 650, 780, 1040, 1300], { gain: 0.08, gap: 0.08, dur: 0.14, sweep: 0.5 }],
+      fail: [[300, 220], { gain: 0.09, gap: 0.14, dur: 0.18, sweep: 1.6 }] } },
+    musicbox: { name: '八音盒', s: {
+      tap: [[1047], { type: 'triangle', gain: 0.02, dur: 0.12 }],
+      correct: [[1047, 1568], { type: 'triangle', gain: 0.05, gap: 0.1, dur: 0.6 }],
+      combo: [[1047, 1319, 1568, 2093], { type: 'triangle', gain: 0.045, gap: 0.09, dur: 0.6 }],
+      wrong: [[523, 494], { type: 'triangle', gain: 0.05, gap: 0.15, dur: 0.5 }],
+      finish: [[784, 1047, 1319, 1568], { type: 'triangle', gain: 0.045, gap: 0.14, dur: 0.8 }],
+      meow: [[1319, 1175], { type: 'triangle', gain: 0.045, gap: 0.12, dur: 0.4 }],
+      purr: [[262, 247, 262], { type: 'triangle', gain: 0.03, gap: 0.12, dur: 0.2 }],
+      win: [[1047, 1319, 1568, 2093, 1568, 2093], { type: 'triangle', gain: 0.045, gap: 0.11, dur: 0.7 }],
+      fail: [[784, 659, 523], { type: 'triangle', gain: 0.045, gap: 0.15, dur: 0.5 }] } },
+    retro: { name: '复古', s: {
+      tap: [[1200], { type: 'square', gain: 0.02, dur: 0.03 }],
+      correct: [[988, 1319], { type: 'square', gain: 0.04, gap: 0.07, dur: 0.14 }],
+      combo: [[784, 988, 1175, 1568], { type: 'square', gain: 0.035, gap: 0.06, dur: 0.12 }],
+      wrong: [[196, 147], { type: 'triangle', gain: 0.12, gap: 0.1, dur: 0.18 }],
+      finish: [[523, 659, 784, 1047], { type: 'square', gain: 0.035, gap: 0.09, dur: 0.22 }],
+      meow: [[880, 1175, 988], { type: 'triangle', gain: 0.09, gap: 0.07, dur: 0.12 }],
+      purr: [[110, 98, 110, 98], { type: 'sawtooth', gain: 0.025, gap: 0.09, dur: 0.1 }],
+      win: [[659, 784, 1047, 1319, 1568], { type: 'square', gain: 0.04, gap: 0.08, dur: 0.18 }],
+      fail: [[392, 330, 262], { type: 'triangle', gain: 0.1, gap: 0.12, dur: 0.16 }] } },
   };
+  const buzz = p => { if (settings.haptics && navigator.vibrate && (!navigator.userActivation || navigator.userActivation.hasBeenActive)) navigator.vibrate(p); };
+  const BUZZ = { tap: 8, correct: 18, combo: [12, 40, 12], wrong: [40, 50, 40], finish: [20, 60, 20], purr: [10, 30, 10, 30, 10], win: [20, 40, 20, 40, 60] };
+  const fx = {};
+  Object.keys(SOUND_PACKS.soft.s).forEach(k => {
+    fx[k] = () => { const pack = (SOUND_PACKS[settings.sound] || SOUND_PACKS.soft).s; tone(...pack[k]); if (BUZZ[k]) buzz(BUZZ[k]); };
+  });
   document.addEventListener('pointerdown', e => {
     const el = e.target.closest('.pbtn, .icon-btn, .seg button');
     if (el && !el.disabled && !el.classList.contains('opt')) fx.tap();
@@ -193,13 +235,13 @@
   const ownedIds = () => PC.LIST.filter(c => owned(c.id)).map(c => c.id);
   function catDisplayName(c) { return pet.seen[c.id] ? c.name : '？？？'; }
   function gainItems(obj) {
-    for (const k in obj) pet.items[k] = (pet.items[k] || 0) + obj[k];
+    for (const k in obj) { if (k === 'coin') pet.coins += obj[k]; else pet.items[k] = (pet.items[k] || 0) + obj[k]; }
     savePet();
   }
   function itemsHTML() {
-    return `<div class="items">${Object.keys(ITEMS).map(k => `<span class="item-chip pbox" title="${ITEMS[k].name}">${Room.icon(k, 2)}<span data-item="${k}">${pet.items[k] || 0}</span></span>`).join('')}</div>`;
+    return `<div class="items"><span class="item-chip pbox" title="金币">${Room.icon('coin', 2)}<span data-item="coin">${pet.coins}</span></span>${Object.keys(ITEMS).map(k => `<span class="item-chip pbox" title="${ITEMS[k].name}">${Room.icon(k, 2)}<span data-item="${k}">${pet.items[k] || 0}</span></span>`).join('')}</div>`;
   }
-  function refreshItems() { document.querySelectorAll('[data-item]').forEach(el => { el.textContent = pet.items[el.dataset.item] || 0; }); }
+  function refreshItems() { document.querySelectorAll('[data-item]').forEach(el => { el.textContent = el.dataset.item === 'coin' ? pet.coins : (pet.items[el.dataset.item] || 0); }); }
 
   function tameChance(catId, itemKey) {
     const c = PC.byId[catId];
@@ -362,7 +404,7 @@
       scope, mode, queue: chosen.map(u => ({ unit: u, retry: false })), results: [],
       pos: 0, firstTotal: chosen.length, correct: 0, wrongs: [], seenWrong: new Set(),
       combo: 0, bestCombo: 0, current: null, answered: false,
-      loot: { stick: 0, snack: 0, dry: 0 }, visitor: null, sinceVisitor: 0, met: [], tamed: [],
+      loot: { coin: 0, stick: 0, snack: 0, dry: 0 }, visitor: null, sinceVisitor: 0, met: [], tamed: [],
     };
     location.hash = '#/quiz';
   }
@@ -382,14 +424,15 @@
   let homeLayout = null; // 一次访问内固定猫的位置
   function layoutRoom() {
     const ids = shuffle(ownedIds());
-    const spots = shuffle(Room.SPOTS);
+    const spots = shuffle(Room.spots(pet.deco));
     const nWalk = ids.length >= 2 ? Math.min(2, Math.floor(ids.length / 3) + 1) : 0;
     const walking = ids.slice(0, nWalk);
     const lying = ids.slice(nWalk, nWalk + spots.length).map((id, i) => ({ id, spot: spots[i], sleep: Math.random() < 0.4 }));
-    return { key: ownedIds().join(','), lying, walking };
+    return { key: layoutKey(), lying, walking };
   }
+  const layoutKey = () => ownedIds().join(',') + '|' + Object.keys(pet.deco.owned).join(',');
   function roomHTML() {
-    if (!homeLayout || homeLayout.key !== ownedIds().join(',')) homeLayout = layoutRoom();
+    if (!homeLayout || homeLayout.key !== layoutKey()) homeLayout = layoutRoom();
     const V = PC.VIEWS;
     const pct = (v, total) => (v / total * 100).toFixed(2) + '%';
     const lie = homeLayout.lying.map(({ id, spot, sleep }) =>
@@ -399,7 +442,7 @@
       `<div class="cat walker" data-cat="${id}" style="top:${pct(70 - V.walk.h - i * 3, Room.H)};width:${pct(V.walk.w, Room.W)};animation-delay:${-i * 11}s">
         <div class="flip" style="animation-delay:${-i * 11}s"><div class="f0">${catSVG(id, 'walk')}</div><div class="f1">${catSVG(id, 'walk', { frame: 1 })}</div></div></div>`).join('');
     const empty = !ownedIds().length ? '<div class="room-hint">答题时会有猫咪来访，用猫条把它们带回家吧</div>' : '';
-    return `<div class="room pbox" id="room">${Room.room(isNight())}${lie}${walk}${empty}</div>`;
+    return `<div class="room pbox" id="room">${Room.room(isNight(), pet.deco)}${lie}${walk}${empty}</div>`;
   }
 
   function viewHome() {
@@ -425,6 +468,7 @@
       <div class="home-actions">
         <button class="pbox pbtn" data-mix><b>${due}</b>今日复习</button>
         <button class="pbox pbtn" data-go="#/cats"><b>${owners}/${PC.LIST.length}</b>猫咪图鉴</button>
+        <button class="pbox pbtn" data-go="#/shop">${Room.icon('coin', 3)}商店</button>
         <button class="pbox pbtn" data-go="#/kana"><b class="jp">あ</b>五十音图</button>
       </div>
       ${needBackup ? `<div class="notice">很久没备份进度了，<a data-go="#/settings">去设置里导出一份</a></div>` : ''}
@@ -438,12 +482,12 @@
 
   function claimGift(btn) {
     const s = streak();
-    const gift = { stick: 3, snack: 2, dry: s >= 3 ? 2 : 1 };
+    const gift = { stick: 3, snack: 2, dry: s >= 3 ? 2 : 1, coin: 20 };
     pet.giftDay = todayKey();
     gainItems(gift);
     fx.win();
     burst(btn, ['#e2574c', '#f6c945', '#ef7f98', '#4f86c6']);
-    toast(`领取了 猫条×${gift.stick} 零食×${gift.snack} 冻干×${gift.dry}${s >= 3 ? '（连续学习奖励）' : ''}`);
+    toast(`领取了 金币×20 猫条×${gift.stick} 零食×${gift.snack} 冻干×${gift.dry}${s >= 3 ? '（连续学习奖励）' : ''}`);
     setTimeout(viewHome, 500);
   }
 
@@ -630,9 +674,9 @@
       record(entry.unit.key, ok);
       if (ok) {
         session.correct++;
-        gainItems({ stick: 1 }); session.loot.stick++;
+        gainItems({ stick: 1, coin: 2 }); session.loot.stick++; session.loot.coin += 2;
         const r = optEls[i].getBoundingClientRect();
-        floatUp(r.right - 60, r.top, Room.icon('stick', 2) + '+1');
+        floatUp(r.right - 100, r.top, Room.icon('stick', 2) + '+1 ' + Room.icon('coin', 2) + '+2');
       }
     } else saveProgress();
     session.combo = ok ? session.combo + 1 : 0;
@@ -761,11 +805,11 @@
     s.finished = true;
     stats.rounds++;
     const pct = s.correct / s.firstTotal;
-    const extra = { snack: 0, dry: 0 };
+    const extra = { snack: 0, dry: 0, coin: 5 };
     if (pct >= 0.8) extra.snack++;
-    if (s.correct === s.firstTotal && s.firstTotal >= 5) { extra.dry++; stats.perfect++; }
+    if (s.correct === s.firstTotal && s.firstTotal >= 5) { extra.dry++; extra.coin += 10; stats.perfect++; }
     gainItems(extra);
-    s.loot.snack += extra.snack; s.loot.dry += extra.dry;
+    s.loot.snack += extra.snack; s.loot.dry += extra.dry; s.loot.coin += extra.coin;
     saveProgress();
   }
   function viewResult() {
@@ -774,7 +818,7 @@
     const pct = Math.round(s.correct / s.firstTotal * 100);
     const stamp = pct === 100 ? '満点' : pct >= 80 ? '優' : pct >= 60 ? '良' : '可';
     const label = pct === 100 ? '全部答对，太棒了！' : pct >= 80 ? '很不错，继续保持' : pct >= 60 ? '还可以，错题会自动安排复习' : '别灰心，多练几轮就熟了';
-    const loot = Object.keys(ITEMS).filter(k => s.loot[k]).map(k => `<span>${Room.icon(k, 2)}${ITEMS[k].name} ×${s.loot[k]}</span>`).join('');
+    const loot = (s.loot.coin ? `<span>${Room.icon('coin', 2)}金币 ×${s.loot.coin}</span>` : '') + Object.keys(ITEMS).filter(k => s.loot[k]).map(k => `<span>${Room.icon(k, 2)}${ITEMS[k].name} ×${s.loot[k]}</span>`).join('');
     const tamed = [...new Set(s.tamed)];
     $app.innerHTML = `
       <div class="topbar"><button class="icon-btn pbox pbtn" data-home aria-label="返回">${ICON.back}</button><div class="title"></div>${itemsHTML()}</div>
@@ -846,6 +890,62 @@
       setTimeout(() => { if (affLevel(o.aff) > before) { fx.win(); toast(`${c.name} 的亲密度升级了！`); } viewCat(id); }, 900);
     });
     $app.querySelector('[data-fav]').onclick = () => { pet.fav = id; savePet(); toast(`${c.name} 会在你选题时陪着你`); viewCat(id); };
+  }
+
+  // ================================================================ 商店
+  const SHOP = [
+    { id: 'box', icon: 'box', name: '纸箱', price: 40, desc: '猫咪最爱，多一个趴的位置' },
+    { id: 'yarn', icon: 'yarn', name: '毛线球', price: 25, desc: '放在地毯旁边' },
+    { id: 'plant', icon: 'plant', name: '吊篮绿植', price: 50, desc: '挂在窗边' },
+    { id: 'clock', icon: 'clock', name: '挂钟', price: 60, desc: '指针跟着现实时间走' },
+    { id: 'lights', icon: 'lights', name: '星星灯串', price: 80, desc: '挂在天花板，晚上会亮' },
+  ];
+  const THEMES = [
+    { group: 'wall', label: '壁纸', opts: [['default', '米色', 0], ['sakura', '樱花', 120], ['mint', '薄荷', 120], ['navy', '雾蓝', 120]], colors: Room.WALLS },
+    { group: 'floor', label: '地板', opts: [['default', '原木', 0], ['dark', '胡桃木', 150], ['tatami', '榻榻米', 150]], colors: Room.FLOORS },
+    { group: 'rug', label: '地毯', opts: [['default', '粉色', 0], ['green', '草绿', 80], ['blue', '海蓝', 80]], colors: Room.RUGS },
+  ];
+  const FOOD_PRICE = { stick: 8, snack: 15, dry: 40 };
+  function spend(price) {
+    if (pet.coins < price) { toast(`金币不够，还差 ${price - pet.coins}，多答几题吧`); fx.fail(); return false; }
+    pet.coins -= price; savePet(); return true;
+  }
+  function viewShop() {
+    const own = pet.deco.owned;
+    const preview = `<div class="room pbox" style="margin-bottom:6px">${Room.room(isNight(), pet.deco)}</div>`;
+    $app.innerHTML = `
+      <div class="topbar"><button class="icon-btn pbox pbtn" data-go="#/" aria-label="返回">${ICON.back}</button><div class="title">商店</div>${itemsHTML()}</div>
+      ${preview}
+      <div class="section-h"><h2>家具</h2><small>买了就会出现在小屋里</small></div>
+      <div class="shop-list">${SHOP.map(it => `<div class="shop-item pbox">${Room.icon(it.icon, 3)}<div class="meta"><b>${it.name}</b><small>${it.desc}</small></div>
+        ${own[it.id] ? '<span class="owned">已拥有</span>' : `<button class="buy pbtn" data-buy="${it.id}">${Room.icon('coin', 2)}${it.price}</button>`}</div>`).join('')}</div>
+      ${THEMES.map(t => `<div class="section-h"><h2>${t.label}</h2></div><div class="theme-row">${t.opts.map(([v, name, price]) => {
+        const has = price === 0 || own[t.group + ':' + v], on = (pet.deco[t.group] || 'default') === v;
+        return `<button class="theme pbox pbtn ${on ? 'on' : ''}" data-theme="${t.group}:${v}:${price}"><span class="sw">${t.colors[v].map(c => `<i style="background:${c}"></i>`).join('')}</span>${name}<small>${on ? '使用中' : has ? '使用' : Room.icon('coin', 1) + price}</small></button>`;
+      }).join('')}</div>`).join('')}
+      <div class="section-h"><h2>零食</h2><small>用来驯服和喂猫</small></div>
+      <div class="shop-list">${Object.keys(ITEMS).map(k => `<div class="shop-item pbox">${Room.icon(k, 3)}<div class="meta"><b>${ITEMS[k].name}</b><small>驯服成功率 ${Math.round(ITEMS[k].chance * 100)}% · 亲密度 +${ITEMS[k].aff}</small></div>
+        <button class="buy pbtn" data-food="${k}">${Room.icon('coin', 2)}${FOOD_PRICE[k]}</button></div>`).join('')}</div>
+      <div class="footer-note">答对一题 +2 金币 · 每轮通关 +5 · 满分再 +10 · 每日礼物 +20</div>`;
+    $app.querySelectorAll('[data-buy]').forEach(b => b.onclick = () => {
+      const it = SHOP.find(x => x.id === b.dataset.buy);
+      if (!spend(it.price)) return;
+      own[it.id] = true; savePet(); fx.win(); burst(b); toast(`买到了${it.name}！回小屋看看吧`);
+      setTimeout(viewShop, 400);
+    });
+    $app.querySelectorAll('[data-theme]').forEach(b => b.onclick = () => {
+      const [g, v, price] = b.dataset.theme.split(':');
+      const key = g + ':' + v;
+      if (+price && !own[key]) { if (!spend(+price)) return; own[key] = true; fx.win(); burst(b); }
+      pet.deco[g] = v; savePet(); viewShop();
+    });
+    $app.querySelectorAll('[data-food]').forEach(b => b.onclick = e => {
+      const k = b.dataset.food;
+      if (!spend(FOOD_PRICE[k])) return;
+      gainItems({ [k]: 1 }); refreshItems(); fx.correct();
+      floatUp(e.clientX - 10, e.clientY - 24, Room.icon(k, 2) + '+1');
+      $app.querySelectorAll('[data-item="coin"]').forEach(el => { el.textContent = pet.coins; });
+    });
   }
 
   // ================================================================ 五十音图
@@ -923,6 +1023,7 @@
           <div class="set-row"><div class="l">假名注音<small>汉字上方的平假名读音</small></div>${seg('furigana', [['always', '一直'], ['after', '答后']])}</div>
           <div class="set-row"><div class="l">答题后自动朗读<small>没有日语语音时用在线发音</small></div>${seg('autoSpeak', [['false', '关'], ['true', '开']])}</div>
           <div class="set-row"><div class="l">音效</div>${seg('sfx', [['false', '关'], ['true', '开']])}</div>
+          <div class="set-row"><div class="l">音效风格<small>点一下试听</small></div>${seg('sound', Object.entries(SOUND_PACKS).map(([k, v]) => [k, v.name]))}</div>
           <div class="set-row"><div class="l">震动反馈<small>仅部分安卓手机支持</small></div>${seg('haptics', [['false', '关'], ['true', '开']])}</div>
           <div class="set-row"><div class="l">每轮题数</div>${seg('roundSize', [[10, '10'], [20, '20'], [30, '30'], [50, '50']])}</div>
         </div>
@@ -939,7 +1040,7 @@
     $app.querySelectorAll('[data-set]').forEach(g => g.querySelectorAll('button').forEach(b => b.onclick = () => {
       const k = g.dataset.set; let v = b.dataset.v;
       if (k === 'roundSize') v = +v; if (['autoSpeak', 'sfx', 'haptics'].includes(k)) v = v === 'true';
-      settings[k] = v; saveSettings(); viewSettings();
+      settings[k] = v; saveSettings(); viewSettings(); if (k === 'sound') setTimeout(fx.correct, 30);
     }));
     $app.querySelector('[data-export]').onclick = exportBackup;
     $app.querySelector('[data-import]').onchange = e => e.target.files[0] && importBackup(e.target.files[0]);
@@ -962,6 +1063,7 @@
     else if (h === '#/result') viewResult();
     else if (h === '#/settings') viewSettings();
     else if (h === '#/cats') viewCats();
+    else if (h === '#/shop') viewShop();
     else if (h.startsWith('#/cat/')) viewCat(h.slice(6));
     else if (h.startsWith('#/kana')) viewKana(h.slice(7));
     else viewHome();
