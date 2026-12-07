@@ -355,7 +355,8 @@ rt { font-size: .48em; color: var(--ink-2); font-family: var(--sans); font-weigh
 .room.editing .furn.sel { outline: 2px solid var(--orange); }
 .room.editing .furn.dragging { cursor: grabbing; outline: 2px solid var(--orange); }
 .room .night-tint { position: absolute; inset: 0; background: #1b1640; opacity: .18; pointer-events: none; z-index: 300; }
-.room .room-hint { z-index: 310; }
+.room .room-hint { z-index: 310; opacity: 0; animation: hintFloat 16s ease-in-out 1.5s infinite; }
+@keyframes hintFloat { 0% { opacity: 0; transform: translateY(6px); } 5%, 20% { opacity: 1; transform: translateY(0); } 27%, 100% { opacity: 0; transform: translateY(-6px); } }
 .room .bubble { z-index: 600; }
 .room-edit { position: absolute; right: 5px; top: 5px; z-index: 500; display: flex; align-items: center; gap: 3px; font-family: var(--pixel); font-size: 12px; color: var(--ink); padding: 3px 7px; background: var(--box); box-shadow: 0 0 0 2px var(--edge); }
 .room-edit svg { width: 14px; height: 14px; }
