@@ -19,7 +19,7 @@
     { id: 'hoshi',  name: 'Hoshi',  breed: '星空猫',   rarity: 'hidden', desc: '只在深夜学习时偶尔出没。', look: { base: '#2d3470', p1: '#fff3a0', belly: '#3b4386', eye: '#9fe0ff', pat: 'stars', dark: true } },
     { id: 'sakura', name: 'Sakura', breed: '樱花猫',   rarity: 'hidden', desc: '春天的味道，摸起来软软的。', look: { base: '#f7c6d4', p1: '#e98aa8', belly: '#fff2f6', eye: '#8a4a6a', pat: 'petals' } },
   ];
-  const RARITY = { common: { name: '普通', mult: 1 }, rare: { name: '稀有', mult: 0.6 }, hidden: { name: '隐藏', mult: 0.4 } };
+  const RARITY = { common: { name: '普通', mult: 1 }, rare: { name: '稀有', mult: 0.7 }, hidden: { name: '隐藏', mult: 0.5 } };
 
   // ---------------------------------------------------------------- 姿势模板
   function grid(w, h) { return Array.from({ length: h }, () => Array(w).fill(null)); }

@@ -16,12 +16,27 @@
   let progress = LS.get('kb.progress', {});   // 题目 key -> {b 盒子, d 到期, c 对, w 错, t}
   let days = LS.get('kb.days', {});           // 日期 -> 答题数
   let stats = Object.assign({ correct: 0, answered: 0, seconds: 0, rounds: 0, perfect: 0 }, LS.get('kb.stats', {}));
-  let pet = LS.get('kb.pet', null) || newPet();
+  let pet = migratePet(LS.get('kb.pet', null) || newPet());
   function newPet() {
-    return { items: { stick: 3, snack: 1, dry: 0 }, coins: 30, deco: { owned: {} }, cats: { nico: { n: 1, aff: 0, at: Date.now() } }, seen: { nico: true }, giftDay: '', fav: 'nico', pets: {} };
+    return { v: 3, items: { stick: 3, snack: 1, dry: 0 }, coins: 50, furn: {}, home: { cur: 'studio', houses: { studio: { items: [] } } },
+      gifts: {}, giftSeen: {}, cats: { nico: { n: 1, aff: 1, at: Date.now() } }, seen: { nico: true }, giftDay: '', fav: 'nico', pets: {} };
   }
-  if (pet.coins == null) pet.coins = 30;
-  if (!pet.deco) pet.deco = { owned: {} };
+  // 旧存档升级：旧家具搬进新小屋，旧壁纸/地板退回金币，亲密度改成 5 格制
+  function migratePet(p) {
+    if (p.coins == null) p.coins = 50;
+    p.items = p.items || { stick: 0, snack: 0, dry: 0 };
+    p.gifts = p.gifts || {}; p.giftSeen = p.giftSeen || {}; p.furn = p.furn || {}; p.pets = p.pets || {};
+    if (!p.home) {
+      p.home = { cur: 'studio', houses: { studio: { items: [] } } };
+      const old = (p.deco && p.deco.owned) || {};
+      const add = id => { p.furn[id] = (p.furn[id] || 0) + 1; p.home.houses.studio.items.push({ f: id, ...Room.defaultPos(id) }); };
+      [['box', 'box'], ['yarn', 'yarn'], ['plant', 'hangplant'], ['clock', 'clock'], ['lights', 'lights'], ['rug:green', 'rug_green'], ['rug:blue', 'rug_blue']].forEach(([o, n]) => old[o] && add(n));
+      Object.keys(old).forEach(k => { if (k.startsWith('wall:')) p.coins += 120; if (k.startsWith('floor:')) p.coins += 150; });
+      delete p.deco;
+    }
+    if ((p.v || 0) < 3) { for (const id in p.cats) p.cats[id].aff = Math.min(5, Math.max(1, p.cats[id].n || 1)); p.v = 3; }
+    return p;
+  }
   const saveSettings = () => LS.set('kb.settings', settings);
   const saveProgress = () => { LS.set('kb.progress', progress); LS.set('kb.days', days); LS.set('kb.stats', stats); };
   const savePet = () => LS.set('kb.pet', pet);
@@ -222,14 +237,23 @@
   }
 
   // ================================================================ 道具 & 猫
+  // 驯服成功率（再乘稀有度系数：普通 ×1、稀有 ×0.7、隐藏 ×0.5）
   const ITEMS = {
-    stick: { name: '猫条', chance: 0.35, aff: 3 },
-    snack: { name: '零食', chance: 0.55, aff: 5 },
-    dry:   { name: '冻干', chance: 0.85, aff: 10 },
+    stick: { name: '猫条', chance: 0.25 },
+    snack: { name: '零食', chance: 0.4 },
+    dry:   { name: '冻干', chance: 0.6 },
   };
-  const AFF_LEVELS = [0, 10, 30, 60, 100];
-  const affLevel = a => AFF_LEVELS.filter(t => a >= t).length; // 1..5
-  const heartsHTML = (a, n = 5) => `<div class="hearts">${Array.from({ length: n }, (_, i) => Room.icon(i < affLevel(a) ? 'heart' : 'heartEmpty', 1)).join('')}</div>`;
+  const GIFT_CHANCE = 0.9;
+  const MAX_HEARTS = 5;
+  // 亲密度满了以后再驯服，猫会送的礼物
+  const GIFTS = {
+    nico: ['g_fish', '小鱼干'], mochi: ['g_feather', '白羽毛'], kuro: ['g_bell', '金铃铛'], tora: ['g_leaf', '幸运叶子'],
+    ushi: ['g_milk', '牛奶瓶'], haiiro: ['g_button', '蓝纽扣'], kinako: ['g_onigiri', '饭团'], mike: ['g_omamori', '御守'],
+    sabi: ['g_shell', '贝壳'], sora: ['g_ribbon', '蓝缎带'], hime: ['g_crown', '小皇冠'], maneki: ['g_koban', '小判金币'],
+    hoshi: ['g_starshard', '星星碎片'], sakura: ['g_petal', '樱花瓣'],
+  };
+  const giftName = g => (Object.values(GIFTS).find(x => x[0] === g) || [, '礼物'])[1];
+  const heartsHTML = n => `<div class="hearts">${Array.from({ length: MAX_HEARTS }, (_, i) => Room.icon(i < n ? 'heart' : 'heartEmpty', 1)).join('')}</div>`;
   const LINES = ['にゃ〜（喵～）', 'ゴロゴロ…（呼噜呼噜）', 'すりすり（蹭蹭你）', 'もっと！（还要！）', 'ありがとにゃ（谢谢喵）', 'がんばって！（加油！）', 'ふわぁ…（打哈欠）'];
   const owned = id => !!pet.cats[id];
   const ownedIds = () => PC.LIST.filter(c => owned(c.id)).map(c => c.id);
@@ -243,11 +267,10 @@
   }
   function refreshItems() { document.querySelectorAll('[data-item]').forEach(el => { el.textContent = el.dataset.item === 'coin' ? pet.coins : (pet.items[el.dataset.item] || 0); }); }
 
-  function tameChance(catId, itemKey) {
-    const c = PC.byId[catId];
-    let p = ITEMS[itemKey].chance * PC.RARITY[c.rarity].mult;
-    if (owned(catId)) p += 0.1;
-    return Math.min(0.95, p);
+  // key：零食名，或 'g:礼物id'
+  function tameChance(catId, key) {
+    const base = key.startsWith('g:') ? GIFT_CHANCE : ITEMS[key].chance;
+    return Math.min(0.95, base * PC.RARITY[PC.byId[catId].rarity].mult);
   }
   // 抽一只来访的猫：普通 78%、稀有 19%、隐藏 3%（星空猫只在夜里出现）
   function rollVisitor() {
@@ -257,13 +280,33 @@
     if (!pool.length) pool = PC.LIST.filter(c => c.rarity === 'rare');
     return pick(pool).id;
   }
-  function addCat(id) {
-    const isNew = !owned(id);
-    if (isNew) pet.cats[id] = { n: 1, aff: 0, at: Date.now() };
-    else { pet.cats[id].n++; pet.cats[id].aff += 10; }
+  // 驯服成功：第一次带回家（1 格亲密度），之后每次 +1 格，满 5 格后送礼物
+  function tameCat(id) {
+    const c = pet.cats[id];
     pet.seen[id] = true;
+    let res;
+    if (!c) { pet.cats[id] = { n: 1, aff: 1, at: Date.now() }; res = 'new'; }
+    else {
+      c.n++;
+      if (c.aff < MAX_HEARTS) { c.aff++; res = 'heart'; }
+      else { const g = GIFTS[id][0]; pet.gifts[g] = (pet.gifts[g] || 0) + 1; pet.giftSeen[g] = true; res = 'gift'; }
+    }
     savePet();
-    return isNew;
+    return res;
+  }
+  // 弹窗确认（替代浏览器自带的 confirm，部分手机浏览器里 confirm 会失效）
+  function askConfirm(title, sub = '', ok = '确定', cancel = '取消') {
+    return new Promise(resolve => {
+      const wrap = document.createElement('div');
+      wrap.className = 'modal-wrap';
+      wrap.innerHTML = `<div class="modal pbox"><h2>${esc(title)}</h2>${sub ? `<p>${esc(sub)}</p>` : ''}
+        <div class="btn-row"><button class="btn pbox pbtn" data-no>${esc(cancel)}</button><button class="btn pbox pbtn primary" data-yes>${esc(ok)}</button></div></div>`;
+      document.body.appendChild(wrap);
+      wrap.addEventListener('click', e => {
+        const yes = !!e.target.closest('[data-yes]');
+        if (yes || e.target === wrap || e.target.closest('[data-no]')) { wrap.remove(); resolve(yes); }
+      });
+    });
   }
 
   // ================================================================ 题库数据
@@ -421,28 +464,50 @@
   const catSVG = (id, view, opts = {}) => PC.svg(id, view, opts).replace(/ width="\d+" height="\d+"/, '');
 
   // ================================================================ 首页（小屋）
+  const pct = (v, total) => (v / total * 100).toFixed(2) + '%';
+  const house = () => pet.home.houses[pet.home.cur] || (pet.home.houses[pet.home.cur] = { items: [] });
+  const placedCount = id => Object.values(pet.home.houses).reduce((n, h) => n + h.items.filter(it => it.f === id).length, 0);
+  const freeCount = id => (pet.furn[id] || 0) - placedCount(id);
+  const zOf = it => { const f = Room.FURN[it.f]; return f.layer === 'rug' ? 2 : f.layer === 'wall' ? 4 : 10 + it.y + f.h; };
+  let editMode = false, selIdx = -1;
+
   let homeLayout = null; // 一次访问内固定猫的位置
+  const layoutKey = () => ownedIds().join(',') + '|' + pet.home.cur + '|' + house().items.map(it => `${it.f}${it.x},${it.y}${it.flip ? 'f' : ''}`).join(';');
   function layoutRoom() {
     const ids = shuffle(ownedIds());
-    const spots = shuffle(Room.spots(pet.deco));
+    const furnSpots = shuffle(house().items.filter(it => Room.FURN[it.f] && Room.FURN[it.f].spot).map(it => {
+      const f = Room.FURN[it.f];
+      return { x: it.x + (it.flip ? f.w - f.spot.x : f.spot.x), y: it.y + f.spot.y, z: zOf(it) + 1 };
+    }));
+    const spots = furnSpots.concat(shuffle(Room.FLOOR_SPOTS).map(s => ({ ...s, z: 10 + s.y })));
     const nWalk = ids.length >= 2 ? Math.min(2, Math.floor(ids.length / 3) + 1) : 0;
     const walking = ids.slice(0, nWalk);
     const lying = ids.slice(nWalk, nWalk + spots.length).map((id, i) => ({ id, spot: spots[i], sleep: Math.random() < 0.4 }));
     return { key: layoutKey(), lying, walking };
   }
-  const layoutKey = () => ownedIds().join(',') + '|' + Object.keys(pet.deco.owned).join(',');
-  function roomHTML() {
-    if (!homeLayout || homeLayout.key !== layoutKey()) homeLayout = layoutRoom();
-    const V = PC.VIEWS;
-    const pct = (v, total) => (v / total * 100).toFixed(2) + '%';
-    const lie = homeLayout.lying.map(({ id, spot, sleep }) =>
-      `<div class="cat lie" data-cat="${id}" style="left:${pct(spot.x - V.lie.w / 2, Room.W)};top:${pct(spot.y - V.lie.h, Room.H)};width:${pct(V.lie.w, Room.W)}">${catSVG(id, 'lie', { mood: sleep ? 'sleep' : 'normal' })}
-        ${sleep ? `<span class="zzz" style="left:15%;top:-10%">z</span>` : ''}</div>`).join('');
-    const walk = homeLayout.walking.map((id, i) =>
-      `<div class="cat walker" data-cat="${id}" style="top:${pct(70 - V.walk.h - i * 3, Room.H)};width:${pct(V.walk.w, Room.W)};animation-delay:${-i * 11}s">
-        <div class="flip" style="animation-delay:${-i * 11}s"><div class="f0">${catSVG(id, 'walk')}</div><div class="f1">${catSVG(id, 'walk', { frame: 1 })}</div></div></div>`).join('');
-    const empty = !ownedIds().length ? '<div class="room-hint">答题时会有猫咪来访，用猫条把它们带回家吧</div>' : '';
-    return `<div class="room pbox" id="room">${Room.room(isNight(), pet.deco)}${lie}${walk}${empty}</div>`;
+  function furnHTML(it, i, night) {
+    const f = Room.FURN[it.f];
+    if (!f) return '';
+    return `<div class="furn ${it.flip ? 'flip' : ''} ${editMode && i === selIdx ? 'sel' : ''}" data-fi="${i}" style="left:${pct(it.x, Room.W)};top:${pct(it.y, Room.H)};width:${pct(f.w, Room.W)};z-index:${zOf(it)}">${Room.furn(it.f, night)}</div>`;
+  }
+  // withCats=false：商店预览 / 布置模式
+  function roomHTML({ withCats = true, id = 'room' } = {}) {
+    const night = isNight();
+    const furn = house().items.map((it, i) => furnHTML(it, i, night)).join('');
+    let cats = '', hint = '';
+    if (withCats) {
+      if (!homeLayout || homeLayout.key !== layoutKey()) homeLayout = layoutRoom();
+      const V = PC.VIEWS;
+      cats = homeLayout.lying.map(({ id, spot, sleep }) =>
+        `<div class="cat lie" data-cat="${id}" style="left:${pct(spot.x - V.lie.w / 2, Room.W)};top:${pct(spot.y - V.lie.h, Room.H)};width:${pct(V.lie.w, Room.W)};z-index:${spot.z}">${catSVG(id, 'lie', { mood: sleep ? 'sleep' : 'normal' })}
+          ${sleep ? `<span class="zzz" style="left:15%;top:-10%">z</span>` : ''}</div>`).join('') +
+        homeLayout.walking.map((id, i) =>
+        `<div class="cat walker" data-cat="${id}" style="top:${pct(70 - V.walk.h - i * 3, Room.H)};width:${pct(V.walk.w, Room.W)};animation-delay:${-i * 11}s;z-index:${150 + i}">
+          <div class="flip" style="animation-delay:${-i * 11}s"><div class="f0">${catSVG(id, 'walk')}</div><div class="f1">${catSVG(id, 'walk', { frame: 1 })}</div></div></div>`).join('');
+      if (!house().items.length) hint = '<div class="room-hint">房间空空的，去商店买点家具吧</div>';
+    }
+    const edit = id === 'room' ? `<button class="room-edit pbtn" data-edit>${editMode ? '完成' : Room.icon('hammer', 2) + '布置'}</button>` : '';
+    return `<div class="room pbox ${editMode && id === 'room' ? 'editing' : ''}" id="${id}">${Room.shell(pet.home.cur, night)}${furn}${cats}${night ? '<div class="night-tint"></div>' : ''}${hint}${edit}</div>`;
   }
 
   function viewHome() {
@@ -451,14 +516,19 @@
     const giftReady = pet.giftDay !== todayKey();
     const owners = ownedIds().length;
     const needBackup = Object.keys(progress).length > 30 && Date.now() - (LS.get('kb.backupAt', 0)) > 7 * DAY;
-    $app.innerHTML = `
-      <div class="topbar">
-        <div class="logo"><span class="name">刷题本</span></div>
+    const top = `<div class="topbar">
+        <div class="logo"><span class="name">${editMode ? '布置小屋' : '刷题本'}</span></div>
         ${itemsHTML()}
         <button class="icon-btn pbox pbtn" data-go="#/settings" aria-label="设置">${ICON.gear}</button>
-      </div>
+      </div>`;
+    if (editMode) {
+      $app.innerHTML = top + roomHTML({ withCats: false }) + editPanelHTML();
+      bindEdit();
+      return;
+    }
+    $app.innerHTML = `${top}
       ${roomHTML()}
-      ${giftReady ? `<button class="gift-btn pbox pbtn" data-gift>${Room.icon('gift', 3)}<span><b>每日礼物</b><small>今天的猫条和零食到了，点我领取</small></span></button>` : ''}
+      ${giftReady ? `<button class="gift-btn pbox pbtn" data-gift>${Room.icon('gift', 3)}<span><b>每日礼物</b><small>今天的金币和零食到了，点我领取</small></span></button>` : ''}
       <div class="stats-strip pbox">
         <div><b>${days[todayKey()] || 0}</b><span>今日答题</span></div>
         <div class="hot"><b>${streak()}</b><span>连续天数</span></div>
@@ -472,12 +542,59 @@
         <button class="pbox pbtn" data-go="#/kana"><b class="jp">あ</b>五十音图</button>
       </div>
       ${needBackup ? `<div class="notice">很久没备份进度了，<a data-go="#/settings">去设置里导出一份</a></div>` : ''}
-      <div class="footer-note">点一下小猫可以摸摸它 · 题库共 ${all.reduce((n, d) => n + deckStats(d).total, 0)} 题</div>`;
+      <div class="footer-note">点一下小猫可以摸摸它 · 点「布置」可以拖动家具 · 题库共 ${all.reduce((n, d) => n + deckStats(d).total, 0)} 题</div>`;
     bindRoom();
     $app.querySelector('[data-open-sheet]').onclick = openSheet;
     $app.querySelector('[data-mix]').onclick = () => startSession('__mix', 'smart');
     const g = $app.querySelector('[data-gift]');
     if (g) g.onclick = () => claimGift(g);
+  }
+
+  // ---------------------------------------------------------------- 布置模式
+  const furnThumb = id => `<span class="thumb">${Room.furn(id, false)}</span>`;
+  function editPanelHTML() {
+    const items = house().items, sel = items[selIdx];
+    const free = Object.keys(Room.FURN).filter(id => freeCount(id) > 0);
+    return `<div class="edit-panel pbox">
+      <div class="edit-tools">${sel ? `<b>${esc(Room.FURN[sel.f].name)}</b><button class="btn pbox pbtn" data-flip>翻转</button><button class="btn pbox pbtn" data-store>收起</button>`
+        : '<span>按住家具拖动摆放，点一下选中</span>'}</div>
+      <div class="section-h" style="margin-top:12px"><h2>背包</h2><small>点一下摆进房间</small></div>
+      ${free.length ? `<div class="inv">${free.map(id => `<button class="inv-item pbox pbtn" data-place="${id}">${furnThumb(id)}<small>${esc(Room.FURN[id].name)}${freeCount(id) > 1 ? ' ×' + freeCount(id) : ''}</small></button>`).join('')}</div>`
+        : `<div class="empty">背包里没有家具了${Object.keys(pet.furn).length ? '' : '，先去商店买一些吧'}</div>`}
+      <div class="btn-row"><button class="btn pbox pbtn" data-go="#/shop">去商店</button><button class="btn pbox pbtn primary" data-done>完成</button></div>
+    </div>`;
+  }
+  function bindEdit() {
+    const roomEl = document.getElementById('room');
+    const items = house().items;
+    const finish = () => { editMode = false; selIdx = -1; homeLayout = null; viewHome(); };
+    roomEl.querySelector('[data-edit]').onclick = finish;
+    $app.querySelector('[data-done]').onclick = finish;
+    roomEl.addEventListener('pointerdown', e => { if (!e.target.closest('.furn') && !e.target.closest('[data-edit]') && selIdx >= 0) { selIdx = -1; viewHome(); } });
+    roomEl.querySelectorAll('.furn').forEach(el => {
+      el.onpointerdown = e => {
+        e.preventDefault(); e.stopPropagation();
+        const i = +el.dataset.fi, it = items[i];
+        const k = Room.W / roomEl.getBoundingClientRect().width;
+        const sx = e.clientX, sy = e.clientY, ox = it.x, oy = it.y;
+        el.setPointerCapture(e.pointerId);
+        el.classList.add('sel', 'dragging');
+        el.onpointermove = ev => {
+          const p = Room.clamp(it.f, ox + (ev.clientX - sx) * k, oy + (ev.clientY - sy) * k);
+          it.x = p.x; it.y = p.y;
+          el.style.left = pct(p.x, Room.W); el.style.top = pct(p.y, Room.H); el.style.zIndex = 400;
+        };
+        el.onpointerup = el.onpointercancel = () => { el.onpointermove = el.onpointerup = el.onpointercancel = null; selIdx = i; savePet(); viewHome(); };
+      };
+    });
+    const flip = $app.querySelector('[data-flip]');
+    if (flip) flip.onclick = () => { items[selIdx].flip = !items[selIdx].flip; savePet(); viewHome(); };
+    const store = $app.querySelector('[data-store]');
+    if (store) store.onclick = () => { items.splice(selIdx, 1); selIdx = -1; savePet(); viewHome(); };
+    $app.querySelectorAll('[data-place]').forEach(b => b.onclick = () => {
+      const id = b.dataset.place;
+      items.push({ f: id, ...Room.defaultPos(id) }); selIdx = items.length - 1; savePet(); fx.correct(); viewHome();
+    });
   }
 
   function claimGift(btn) {
@@ -495,17 +612,13 @@
     const roomEl = document.getElementById('room');
     if (!roomEl) return;
     roomEl.querySelectorAll('.cat').forEach(el => el.onclick = e => petCat(el, e));
+    roomEl.querySelector('[data-edit]').onclick = () => { editMode = true; selIdx = -1; viewHome(); };
   }
   function petCat(el, e) {
     const id = el.dataset.cat, c = PC.byId[id];
-    const tk = todayKey();
-    const rec = pet.pets[id] && pet.pets[id].d === tk ? pet.pets[id] : (pet.pets[id] = { d: tk, n: 0 });
-    let gained = false;
-    if (rec.n < 5) { rec.n++; pet.cats[id].aff++; gained = true; savePet(); }
     fx.purr();
     // 换成开心的表情
-    const lie = el.classList.contains('lie');
-    if (lie) {
+    if (el.classList.contains('lie')) {
       const old = el.innerHTML;
       el.innerHTML = catSVG(id, 'lie', { mood: 'happy' });
       setTimeout(() => { if (el.isConnected) el.innerHTML = old; }, 1600);
@@ -523,8 +636,7 @@
     b.style.top = (cr.top - rr.top) + 'px';
     roomEl.appendChild(b);
     setTimeout(() => b.remove(), 1700);
-    floatUp(e.clientX - 8, e.clientY - 20, Room.icon('heart', 2) + (gained ? '+1' : ''));
-    if (!gained && rec.n === 5) { rec.n++; toast(`今天已经摸了 ${c.name} 很多次啦`); }
+    floatUp(e.clientX - 8, e.clientY - 20, Room.icon('heart', 2));
   }
 
   // ================================================================ 题库抽屉
@@ -640,8 +752,10 @@
     const sp = $app.querySelector('[data-speak]');
     if (sp) sp.onclick = () => speak(q.speakText, sp);
     bindVisitor();
-    $app.querySelector('[data-quit]').onclick = () => {
-      if ((session.pos === 0 && !session.answered) || confirm('退出本轮练习？已答的题会保留进度。')) { session = null; history.back(); }
+    $app.querySelector('[data-quit]').onclick = async () => {
+      if (!(session.pos === 0 && !session.answered) && !(await askConfirm('退出本轮练习？', '已答的题会保留进度，获得的道具也不会丢。', '退出', '继续答题'))) return;
+      const sc = session.scope; session = null;
+      location.replace(sc === '__mix' ? '#/' : `#/deck/${encodeURIComponent(sc)}`);
     };
   }
   function bindVisitor() {
@@ -754,15 +868,19 @@
     const wrap = document.createElement('div');
     wrap.className = 'modal-wrap';
     const render = (state = {}) => {
-      const known = pet.seen[c.id];
+      const known = pet.seen[c.id], o = pet.cats[c.id];
+      const intro = !o ? '选一样零食喂它，喂成功就能带回家'
+        : o.aff < MAX_HEARTS ? `已经是你的猫啦，再驯服一次亲密度 +1 格` : `亲密度满了！驯服成功它会送你「${GIFTS[c.id][1]}」`;
+      const gifts = Object.keys(pet.gifts).filter(g => pet.gifts[g] > 0);
       wrap.innerHTML = `<div class="modal pbox">
         <span class="rarity ${c.rarity}">${PC.RARITY[c.rarity].name}</span>
         <div class="stage">${catSVG(c.id, 'front', { mood: state.mood || 'normal' })}${state.thrown ? `<div class="thrown">${Room.icon(state.thrown, 3)}</div>` : ''}</div>
         <h2>${known ? esc(c.name) : '？？？'} · ${esc(c.breed)}</h2>
-        ${state.msg ? `<div class="result-line ${state.ok ? 'ok' : 'ng'}">${state.msg}</div><p>${state.sub || ''}</p>` :
-          `<p>${owned(c.id) ? `已经是你的猫啦，再喂一次会更亲近（×${pet.cats[c.id].n}）` : '选一样零食喂它，喂成功就能带回家'}</p>`}
+        ${o ? heartsHTML(o.aff) : ''}
+        ${state.msg ? `<div class="result-line ${state.ok ? 'ok' : 'ng'}">${state.msg}</div><p>${state.sub || ''}</p>` : `<p>${intro}</p>`}
         ${state.done ? `<div class="btn-row" style="grid-template-columns:1fr"><button class="btn pbox pbtn primary" data-close>${state.ok ? '好耶！' : '知道了'}</button></div>` :
           state.busy ? '' : `<div class="feed-row">${Object.keys(ITEMS).map(k => `<button class="pbox pbtn" data-feed="${k}" ${pet.items[k] ? '' : 'disabled'}>${Room.icon(k, 3)}${ITEMS[k].name} ×${pet.items[k] || 0}<small>成功率 ${Math.round(tameChance(c.id, k) * 100)}%</small></button>`).join('')}</div>
+          ${gifts.length ? `<div class="gift-feed"><small>特别礼物 · 成功率 ${Math.round(tameChance(c.id, 'g:') * 100)}%</small><div>${gifts.map(g => `<button class="pbox pbtn" data-feed="g:${g}" title="${esc(giftName(g))}">${Room.icon(g, 2)}×${pet.gifts[g]}</button>`).join('')}</div></div>` : ''}
           <div class="btn-row" style="grid-template-columns:1fr"><button class="btn pbox pbtn" data-close>先不喂</button></div>`}
       </div>`;
     };
@@ -772,18 +890,26 @@
       if (e.target === wrap || e.target.closest('[data-close]')) { wrap.remove(); renderVisitor(); return; }
       const f = e.target.closest('[data-feed]');
       if (!f) return;
-      const k = f.dataset.feed;
-      if (!pet.items[k]) return;
-      pet.items[k]--; savePet(); refreshItems();
-      render({ thrown: k, busy: true });
+      const k = f.dataset.feed, isGift = k.startsWith('g:'), gid = k.slice(2);
+      if (isGift ? !pet.gifts[gid] : !pet.items[k]) return;
+      if (isGift) pet.gifts[gid]--; else pet.items[k]--;
+      savePet(); refreshItems();
+      render({ thrown: isGift ? gid : k, busy: true });
       setTimeout(() => render({ mood: 'eat', busy: true }), 500);
       setTimeout(() => {
         const ok = Math.random() < tameChance(c.id, k);
         if (ok) {
-          const isNew = addCat(c.id);
+          const res = tameCat(c.id);
           session.tamed.push(c.id); session.visitor = null; session.sinceVisitor = 0;
           fx.win();
-          render({ mood: 'happy', done: true, ok: true, msg: isNew ? '驯服成功！' : '亲密度 +10', sub: isNew ? `${c.name} 跟你回家了，去小屋看看它吧` : `${c.name} 更喜欢你了（第 ${pet.cats[c.id].n} 次）` });
+          const g = GIFTS[c.id];
+          const info = {
+            new: ['驯服成功！', `${c.name} 跟你回家了，去小屋看看它吧`],
+            heart: ['亲密度 +1', `${c.name} 更喜欢你了（${pet.cats[c.id].aff}/${MAX_HEARTS}）${pet.cats[c.id].aff === MAX_HEARTS ? '，满啦！' : ''}`],
+            gift: [`${c.name} 送了你礼物！`, `${Room.icon(g[0], 3)}<br>获得「${g[1]}」，可以用来驯服其他猫`],
+          }[res];
+          if (res === 'gift') session.gifts = (session.gifts || []).concat(g[0]);
+          render({ mood: 'happy', done: true, ok: true, msg: info[0], sub: info[1] });
           setTimeout(() => { const st = wrap.querySelector('.stage'); if (st) burst(st, ['#ef5b6e', '#f6c945', '#ef7f98']); }, 50);
         } else if (Math.random() < 0.5) {
           fx.fail();
@@ -827,6 +953,7 @@
         <div class="score">${s.correct}<small> / ${s.firstTotal}</small></div>
         <div class="label">${label}${s.bestCombo >= 3 ? `<br><small>最高连对 ${s.bestCombo} 题</small>` : ''}</div>
         ${loot ? `<div class="section-h"><h2>本轮收获</h2></div><div class="loot pbox">${loot}</div>` : ''}
+        ${s.gifts && s.gifts.length ? `<div class="loot pbox">${s.gifts.map(g => `<span>${Room.icon(g, 2)}${esc(giftName(g))}</span>`).join('')}</div>` : ''}
         ${tamed.length ? `<div class="loot pbox" style="background:var(--gold-soft)">${tamed.map(id => `<span style="flex-direction:column">${catSVG(id, 'front', { mood: 'happy' }).replace('<svg', '<svg style="width:64px;height:auto"')}${esc(PC.byId[id].name)}</span>`).join('')}</div>` : ''}
         ${s.wrongs.length ? `<div class="section-h"><h2>本轮错题</h2><small>${s.wrongs.length} 题</small></div>
           <div class="wrong-list">${s.wrongs.map(q => `<div class="item pbox">${q.unit.type === 'vocab' ? q.answerHtml : `${q.stemHtml.replace('<span class="blank">　</span>', '<span class="blank">？</span>')}<br><span class="a">→ ${q.answerHtml}</span>`}</div>`).join('')}</div>` : ''}
@@ -845,6 +972,7 @@
   // ================================================================ 猫咪图鉴
   function viewCats() {
     const have = ownedIds().length;
+    const giftHave = Object.keys(pet.giftSeen).length;
     $app.innerHTML = `
       <div class="topbar"><button class="icon-btn pbox pbtn" data-go="#/" aria-label="返回">${ICON.back}</button><div class="title">猫咪图鉴</div>${itemsHTML()}</div>
       <div class="dex-head"><b>已收集 ${have} / ${PC.LIST.length}</b><small style="color:var(--ink-3)">答题时猫咪会随机来访</small></div>
@@ -854,12 +982,17 @@
         const hiddenUnknown = c.rarity === 'hidden' && !pet.seen[c.id];
         return `<div class="cell pbox ${c.rarity}">${catSVG(c.id, 'lie', { silhouette: true })}<span class="nm">？？？</span><span class="br">${hiddenUnknown ? '隐藏猫咪' : esc(c.breed)}</span><span class="cnt">${PC.RARITY[c.rarity].name}</span></div>`;
       }).join('')}</div>
-      <div class="footer-note">普通猫可以重复收集，次数越多越亲近 · 稀有和隐藏猫很少出现</div>`;
+      <div class="section-h"><h2>礼物收藏 ${giftHave}/${PC.LIST.length}</h2><small>亲密度满的猫再驯服会送礼物</small></div>
+      <div class="gift-grid">${PC.LIST.map(c => {
+        const [g, name] = GIFTS[c.id], has = pet.giftSeen[g];
+        return `<div class="gift-cell pbox ${has ? '' : 'locked'}">${has ? Room.icon(g, 3) : '<span class="q">?</span>'}<b>${has ? name : '？？？'}</b><small>${has ? '还有 ×' + (pet.gifts[g] || 0) : pet.seen[c.id] ? esc(c.name) + ' 的礼物' : ''}</small></div>`;
+      }).join('')}</div>
+      <div class="footer-note">同一只猫每多驯服一次，亲密度 +1 格，满 5 格 · 礼物驯服成功率很高</div>`;
   }
   function viewCat(id) {
     const c = PC.byId[id], o = pet.cats[id];
     if (!c || !o) { location.hash = '#/cats'; return; }
-    const lv = affLevel(o.aff), next = AFF_LEVELS[lv];
+    const [g, gname] = GIFTS[id];
     $app.innerHTML = `
       <div class="topbar"><button class="icon-btn pbox pbtn" data-go="#/cats" aria-label="返回">${ICON.back}</button><div class="title"></div>${itemsHTML()}</div>
       <div class="cat-detail">
@@ -867,84 +1000,67 @@
           ${PC.svg(id, 'front', { scale: 4 })}${PC.svg(id, 'walk', { scale: 3 })}${PC.svg(id, 'lie', { scale: 3 })}
         </div>
         <h1>${esc(c.name)}</h1>
-        <div class="sub">${esc(c.breed)} · <span class="rarity ${c.rarity}">${PC.RARITY[c.rarity].name}</span> · 收集 ×${o.n}</div>
+        <div class="sub">${esc(c.breed)} · <span class="rarity ${c.rarity}">${PC.RARITY[c.rarity].name}</span> · 驯服过 ${o.n} 次</div>
         <p class="sub" style="margin-top:8px">${esc(c.desc)}</p>
         <div class="aff pbox">
-          <div class="row"><span>亲密度 ${o.aff}${next != null ? ` / ${next}` : '（满）'}</span>${heartsHTML(o.aff)}</div>
-          ${segBar(next != null ? Math.min(100, (o.aff - AFF_LEVELS[lv - 1]) / (next - AFF_LEVELS[lv - 1]) * 100) : 100)}
+          <div class="row"><span>亲密度 ${o.aff} / ${MAX_HEARTS}</span>${heartsHTML(o.aff)}</div>
+          <p class="sub" style="margin:8px 0 0">${o.aff < MAX_HEARTS ? `答题时再遇到它，驯服成功亲密度 +1 格（还差 ${MAX_HEARTS - o.aff} 格）` : `亲密度满了！再遇到它时驯服，它会送你「${gname}」`}</p>
+          ${pet.giftSeen[g] ? `<div class="gift-own">${Room.icon(g, 2)}<span>${gname} ×${pet.gifts[g] || 0}</span></div>` : ''}
         </div>
-        <div class="feed-row">${Object.keys(ITEMS).map(k => `<button class="pbox pbtn" data-feed="${k}" ${pet.items[k] ? '' : 'disabled'}>${Room.icon(k, 3)}${ITEMS[k].name} ×${pet.items[k] || 0}<small>亲密度 +${ITEMS[k].aff}</small></button>`).join('')}</div>
         <div class="btn-row" style="grid-template-columns:1fr;margin-top:14px">
           <button class="btn pbox pbtn ${pet.fav === id ? '' : 'primary'}" data-fav ${pet.fav === id ? 'disabled' : ''}>${pet.fav === id ? '已是看板猫' : '设为看板猫（选题时陪你）'}</button>
         </div>
       </div>`;
-    $app.querySelectorAll('[data-feed]').forEach(b => b.onclick = e => {
-      const k = b.dataset.feed;
-      if (!pet.items[k]) return;
-      const before = affLevel(o.aff);
-      pet.items[k]--; o.aff += ITEMS[k].aff; savePet();
-      fx.purr();
-      floatUp(e.clientX - 10, e.clientY - 24, Room.icon('heart', 2) + '+' + ITEMS[k].aff);
-      const poses = document.getElementById('poses');
-      poses.innerHTML = `${PC.svg(id, 'front', { scale: 4, mood: 'eat' })}${PC.svg(id, 'walk', { scale: 3 })}${PC.svg(id, 'lie', { scale: 3, mood: 'happy' })}`;
-      setTimeout(() => { if (affLevel(o.aff) > before) { fx.win(); toast(`${c.name} 的亲密度升级了！`); } viewCat(id); }, 900);
-    });
     $app.querySelector('[data-fav]').onclick = () => { pet.fav = id; savePet(); toast(`${c.name} 会在你选题时陪着你`); viewCat(id); };
   }
 
   // ================================================================ 商店
-  const SHOP = [
-    { id: 'box', icon: 'box', name: '纸箱', price: 40, desc: '猫咪最爱，多一个趴的位置' },
-    { id: 'yarn', icon: 'yarn', name: '毛线球', price: 25, desc: '放在地毯旁边' },
-    { id: 'plant', icon: 'plant', name: '吊篮绿植', price: 50, desc: '挂在窗边' },
-    { id: 'clock', icon: 'clock', name: '挂钟', price: 60, desc: '指针跟着现实时间走' },
-    { id: 'lights', icon: 'lights', name: '星星灯串', price: 80, desc: '挂在天花板，晚上会亮' },
-  ];
-  const THEMES = [
-    { group: 'wall', label: '壁纸', opts: [['default', '米色', 0], ['sakura', '樱花', 120], ['mint', '薄荷', 120], ['navy', '雾蓝', 120]], colors: Room.WALLS },
-    { group: 'floor', label: '地板', opts: [['default', '原木', 0], ['dark', '胡桃木', 150], ['tatami', '榻榻米', 150]], colors: Room.FLOORS },
-    { group: 'rug', label: '地毯', opts: [['default', '粉色', 0], ['green', '草绿', 80], ['blue', '海蓝', 80]], colors: Room.RUGS },
-  ];
   const FOOD_PRICE = { stick: 8, snack: 15, dry: 40 };
+  let shopTab = 'floor';
   function spend(price) {
     if (pet.coins < price) { toast(`金币不够，还差 ${price - pet.coins}，多答几题吧`); fx.fail(); return false; }
     pet.coins -= price; savePet(); return true;
   }
   function viewShop() {
-    const own = pet.deco.owned;
-    const preview = `<div class="room pbox" style="margin-bottom:6px">${Room.room(isNight(), pet.deco)}</div>`;
+    const tabs = [['floor', '地上家具'], ['wall', '墙上装饰'], ['house', '小屋'], ['food', '零食']];
+    const furnList = layer => Object.entries(Room.FURN).filter(([, f]) => layer === 'floor' ? f.layer !== 'wall' : f.layer === 'wall')
+      .map(([id, f]) => `<div class="shop-item pbox"><span class="thumb big">${Room.furn(id, false)}</span><div class="meta"><b>${esc(f.name)}</b><small>${esc(f.desc)}${f.spot ? ' · 猫能趴' : ''}</small>${pet.furn[id] ? `<small class="owned">已有 ×${pet.furn[id]}</small>` : ''}</div>
+        <button class="buy pbtn" data-buy="${id}">${Room.icon('coin', 2)}${f.price}</button></div>`).join('');
+    const houses = Object.entries(Room.HOUSES).map(([id, h]) => {
+      const has = id === 'studio' || pet.home.houses[id], on = pet.home.cur === id;
+      return `<div class="shop-item house pbox"><span class="thumb house">${Room.shell(id, false)}</span><div class="meta"><b>${esc(h.name)}</b><small>${esc(h.desc)}</small>${has ? `<small class="owned">${on ? '正住在这里' : '已拥有 · 家具分开摆'}</small>` : ''}</div>
+        ${on ? '' : has ? `<button class="buy pbtn" data-move="${id}">入住</button>` : `<button class="buy pbtn" data-house="${id}">${Room.icon('coin', 2)}${h.price}</button>`}</div>`;
+    }).join('');
+    const food = Object.keys(ITEMS).map(k => `<div class="shop-item pbox">${Room.icon(k, 3)}<div class="meta"><b>${ITEMS[k].name}</b><small>驯服成功率：普通 ${Math.round(ITEMS[k].chance * 100)}% · 稀有 ${Math.round(ITEMS[k].chance * PC.RARITY.rare.mult * 100)}% · 隐藏 ${Math.round(ITEMS[k].chance * PC.RARITY.hidden.mult * 100)}%</small></div>
+        <button class="buy pbtn" data-food="${k}">${Room.icon('coin', 2)}${FOOD_PRICE[k]}</button></div>`).join('');
     $app.innerHTML = `
       <div class="topbar"><button class="icon-btn pbox pbtn" data-go="#/" aria-label="返回">${ICON.back}</button><div class="title">商店</div>${itemsHTML()}</div>
-      ${preview}
-      <div class="section-h"><h2>家具</h2><small>买了就会出现在小屋里</small></div>
-      <div class="shop-list">${SHOP.map(it => `<div class="shop-item pbox">${Room.icon(it.icon, 3)}<div class="meta"><b>${it.name}</b><small>${it.desc}</small></div>
-        ${own[it.id] ? '<span class="owned">已拥有</span>' : `<button class="buy pbtn" data-buy="${it.id}">${Room.icon('coin', 2)}${it.price}</button>`}</div>`).join('')}</div>
-      ${THEMES.map(t => `<div class="section-h"><h2>${t.label}</h2></div><div class="theme-row">${t.opts.map(([v, name, price]) => {
-        const has = price === 0 || own[t.group + ':' + v], on = (pet.deco[t.group] || 'default') === v;
-        return `<button class="theme pbox pbtn ${on ? 'on' : ''}" data-theme="${t.group}:${v}:${price}"><span class="sw">${t.colors[v].map(c => `<i style="background:${c}"></i>`).join('')}</span>${name}<small>${on ? '使用中' : has ? '使用' : Room.icon('coin', 1) + price}</small></button>`;
-      }).join('')}</div>`).join('')}
-      <div class="section-h"><h2>零食</h2><small>用来驯服和喂猫</small></div>
-      <div class="shop-list">${Object.keys(ITEMS).map(k => `<div class="shop-item pbox">${Room.icon(k, 3)}<div class="meta"><b>${ITEMS[k].name}</b><small>驯服成功率 ${Math.round(ITEMS[k].chance * 100)}% · 亲密度 +${ITEMS[k].aff}</small></div>
-        <button class="buy pbtn" data-food="${k}">${Room.icon('coin', 2)}${FOOD_PRICE[k]}</button></div>`).join('')}</div>
-      <div class="footer-note">答对一题 +2 金币 · 每轮通关 +5 · 满分再 +10 · 每日礼物 +20</div>`;
+      ${roomHTML({ withCats: false, id: 'shop-room' })}
+      <div class="seg shop-tabs">${tabs.map(([k, l]) => `<button class="${shopTab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>
+      <div class="shop-list">${shopTab === 'house' ? houses : shopTab === 'food' ? food : furnList(shopTab)}</div>
+      <div class="footer-note">${shopTab === 'house' ? '每间小屋的家具分开摆，搬家后在首页点「布置」' : shopTab === 'food' ? '零食用来驯服来访的猫 · 满亲密度的猫会送特别礼物' : '买到的家具会直接摆进当前小屋，在首页点「布置」拖动位置'}<br>答对一题 +2 金币 · 每轮 +5 · 满分再 +10 · 每日礼物 +20</div>`;
+    $app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { shopTab = b.dataset.tab; viewShop(); });
     $app.querySelectorAll('[data-buy]').forEach(b => b.onclick = () => {
-      const it = SHOP.find(x => x.id === b.dataset.buy);
-      if (!spend(it.price)) return;
-      own[it.id] = true; savePet(); fx.win(); burst(b); toast(`买到了${it.name}！回小屋看看吧`);
-      setTimeout(viewShop, 400);
+      const id = b.dataset.buy, f = Room.FURN[id];
+      if (!spend(f.price)) return;
+      pet.furn[id] = (pet.furn[id] || 0) + 1;
+      house().items.push({ f: id, ...Room.defaultPos(id) });
+      savePet(); fx.win(); burst(b); toast(`买到了${f.name}！已经摆进小屋`);
+      setTimeout(viewShop, 350);
     });
-    $app.querySelectorAll('[data-theme]').forEach(b => b.onclick = () => {
-      const [g, v, price] = b.dataset.theme.split(':');
-      const key = g + ':' + v;
-      if (+price && !own[key]) { if (!spend(+price)) return; own[key] = true; fx.win(); burst(b); }
-      pet.deco[g] = v; savePet(); viewShop();
+    $app.querySelectorAll('[data-house]').forEach(b => b.onclick = () => {
+      const id = b.dataset.house, h = Room.HOUSES[id];
+      if (!spend(h.price)) return;
+      pet.home.houses[id] = { items: [] }; pet.home.cur = id;
+      savePet(); fx.win(); burst(b); toast(`搬进了${h.name}！`);
+      setTimeout(viewShop, 350);
     });
+    $app.querySelectorAll('[data-move]').forEach(b => b.onclick = () => { pet.home.cur = b.dataset.move; savePet(); fx.correct(); toast(`搬到了${Room.HOUSES[pet.home.cur].name}`); viewShop(); });
     $app.querySelectorAll('[data-food]').forEach(b => b.onclick = e => {
       const k = b.dataset.food;
       if (!spend(FOOD_PRICE[k])) return;
       gainItems({ [k]: 1 }); refreshItems(); fx.correct();
       floatUp(e.clientX - 10, e.clientY - 24, Room.icon(k, 2) + '+1');
-      $app.querySelectorAll('[data-item="coin"]').forEach(el => { el.textContent = pet.coins; });
     });
   }
 
@@ -998,15 +1114,15 @@
   }
   function importBackup(file) {
     const r = new FileReader();
-    r.onload = () => {
+    r.onload = async () => {
       try {
         const d = JSON.parse(r.result);
         if (d.app !== 'quiz-book' || !d.progress) throw new Error('不是刷题本的备份文件');
-        if (!confirm(`导入 ${String(d.at || '').slice(0, 10)} 的备份？当前设备上的进度会被覆盖。`)) return;
+        if (!(await askConfirm(`导入 ${String(d.at || '').slice(0, 10)} 的备份？`, '当前设备上的进度会被覆盖。', '导入'))) return;
         settings = Object.assign({}, DEFAULT_SETTINGS, d.settings || {});
         progress = d.progress || {}; days = d.days || {};
         stats = Object.assign({ correct: 0, answered: 0, seconds: 0, rounds: 0, perfect: 0 }, d.stats || {});
-        pet = d.pet || newPet();
+        pet = migratePet(d.pet || newPet());
         saveSettings(); saveProgress(); savePet();
         homeLayout = null;
         toast('导入成功'); viewSettings();
@@ -1045,8 +1161,8 @@
     $app.querySelector('[data-export]').onclick = exportBackup;
     $app.querySelector('[data-import]').onchange = e => e.target.files[0] && importBackup(e.target.files[0]);
     $app.querySelector('[data-refresh]').onclick = () => location.reload();
-    $app.querySelector('[data-reset]').onclick = () => {
-      if (confirm('确定清空所有数据？答题进度、道具和猫咪都会删除，且不可撤销。')) {
+    $app.querySelector('[data-reset]').onclick = async () => {
+      if (await askConfirm('确定清空所有数据？', '答题进度、道具、家具和猫咪都会删除，且不可撤销。', '清空')) {
         progress = {}; days = {}; stats = { correct: 0, answered: 0, seconds: 0, rounds: 0, perfect: 0 }; pet = newPet();
         saveProgress(); savePet(); homeLayout = null; toast('已清空');
       }
@@ -1057,6 +1173,7 @@
   function route() {
     const h = location.hash || '#/';
     stopSpeech(); closeSheet();
+    if (h !== '#/') { editMode = false; selIdx = -1; }
     document.querySelectorAll('.modal-wrap').forEach(m => m.remove());
     if (h.startsWith('#/deck/')) viewDeck(decodeURIComponent(h.slice(7)));
     else if (h === '#/quiz') viewQuiz();
