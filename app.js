@@ -41,6 +41,7 @@
   const saveProgress = () => { LS.set('kb.progress', progress); LS.set('kb.days', days); LS.set('kb.stats', stats); };
   const savePet = () => LS.set('kb.pet', pet);
 
+  const APP_VERSION = '2026.12.08-3';  // 每次发布改一下，设置页底部会显示
   const DAY = 86400000;
   const INTERVALS = [0, 1, 2, 4, 8, 16, 32].map(d => d * DAY);
   const MASTERED_BOX = 4;
@@ -1210,10 +1211,10 @@
           <label class="set-row pbtn" style="cursor:pointer"><div class="l">导入备份<small>换手机或清了浏览器数据后用</small></div>▶<input type="file" accept=".json,application/json" data-import hidden></label>
         </div>
         <div class="set-group pbox">
-          <button class="set-row pbtn" data-refresh><div class="l">更新题库<small>拉取最新题目（平时打开会自动更新）</small></div>▶</button>
+          <button class="set-row pbtn" data-refresh><div class="l">强制更新<small>手机上没更新到最新版时点这里（不会清除进度）</small></div>▶</button>
           <button class="set-row pbtn" data-reset><div class="l danger">清空所有数据<small>答题进度、道具、猫咪都会删除</small></div>▶</button>
         </div>
-        <div class="footer-note">iPhone 上长时间不打开网页，浏览器可能会清掉数据，建议每周导出一次备份</div>
+        <div class="footer-note">iPhone 上长时间不打开网页，浏览器可能会清掉数据，建议每周导出一次备份<br>当前版本 ${APP_VERSION}</div>
       </div>`;
     $app.querySelectorAll('[data-set]').forEach(g => g.querySelectorAll('button').forEach(b => b.onclick = () => {
       const k = g.dataset.set; let v = b.dataset.v;
@@ -1222,7 +1223,15 @@
     }));
     $app.querySelector('[data-export]').onclick = exportBackup;
     $app.querySelector('[data-import]').onchange = e => e.target.files[0] && importBackup(e.target.files[0]);
-    $app.querySelector('[data-refresh]').onclick = () => location.reload();
+    // 清掉离线缓存再重新加载；进度存在 localStorage，不受影响
+    $app.querySelector('[data-refresh]').onclick = async () => {
+      toast('正在更新…');
+      try {
+        if ('serviceWorker' in navigator) for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister();
+        if (window.caches) for (const k of await caches.keys()) await caches.delete(k);
+      } catch {}
+      location.replace(location.pathname + '?u=' + Date.now() + '#/');
+    };
     $app.querySelector('[data-reset]').onclick = async () => {
       if (await askConfirm('确定清空所有数据？', '答题进度、道具、家具和猫咪都会删除，且不可撤销。', '清空')) {
         progress = {}; days = {}; stats = { correct: 0, answered: 0, seconds: 0, rounds: 0, perfect: 0 }; pet = newPet();

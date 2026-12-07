@@ -1,5 +1,5 @@
 // 离线缓存：全部网络优先（保证拿到最新题目和程序），离线时回退到缓存
-const CACHE = 'kb-v10';
+const CACHE = 'kb-v11';
 const SHELL = ['./', 'index.html', 'style.css', 'pixelcats.js', 'room.js', 'app.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
 
 self.addEventListener('install', e => {
