@@ -10,7 +10,7 @@
     get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
   };
-  const DEFAULT_SETTINGS = { furigana: 'always', autoSpeak: false, roundSize: 20 };
+  const DEFAULT_SETTINGS = { furigana: 'always', autoSpeak: false, roundSize: 20, sfx: true, haptics: true };
   let settings = Object.assign({}, DEFAULT_SETTINGS, LS.get('kb.settings', {}));
   let progress = LS.get('kb.progress', {});   // key -> {b: box, d: dueTs, c: correct, w: wrong, t: lastTs}
   let days = LS.get('kb.days', {});           // 'YYYY-MM-DD' -> answered count
@@ -64,21 +64,118 @@
   }
 
   // ---------------------------------------------------------------- speech
-  const canSpeak = 'speechSynthesis' in window;
+  // 优先用系统日语语音；设备没有日语语音（很多安卓机、Windows）时改用在线发音
+  const canSpeak = true;
+  const hasSynth = 'speechSynthesis' in window;
   let jaVoice = null;
   function pickVoice() {
-    if (!canSpeak) return;
+    if (!hasSynth) return;
     const vs = speechSynthesis.getVoices().filter(v => /^ja/i.test(v.lang));
-    jaVoice = vs.find(v => /google|kyoko|nanami|haruka/i.test(v.name)) || vs[0] || null;
+    jaVoice = vs.find(v => /google|kyoko|nanami|haruka|otoya/i.test(v.name)) || vs[0] || null;
   }
-  if (canSpeak) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
-  function speak(text) {
-    if (!canSpeak || !text) return;
-    speechSynthesis.cancel();
+  if (hasSynth) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+  const ONLINE_TTS = [
+    t => `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(t)}&le=jap`,
+    t => `https://translate.google.com/translate_tts?ie=UTF-8&tl=ja&client=tw-ob&q=${encodeURIComponent(t)}`,
+  ];
+  let audio = null, speakToken = 0, busyBtn = null;
+  function setBusy(btn, on) {
+    if (busyBtn && busyBtn !== btn) busyBtn.classList.remove('speaking');
+    busyBtn = on ? btn : null;
+    if (btn) btn.classList.toggle('speaking', on);
+  }
+  function stopSpeech() {
+    speakToken++;
+    if (hasSynth) speechSynthesis.cancel();
+    if (audio) { audio.pause(); audio.onended = audio.onerror = null; }
+    setBusy(busyBtn, false);
+  }
+  function playOnline(text, btn, token, i = 0) {
+    if (token !== speakToken) return;
+    if (i >= ONLINE_TTS.length) { setBusy(btn, false); toast('朗读失败：请检查网络'); return; }
+    audio = audio || new Audio();
+    audio.onended = () => token === speakToken && setBusy(btn, false);
+    audio.onerror = () => playOnline(text, btn, token, i + 1);
+    audio.src = ONLINE_TTS[i](text);
+    const p = audio.play();
+    if (p && p.catch) p.catch(e => { if (e && e.name === 'NotAllowedError') { setBusy(btn, false); toast('请再点一次朗读'); } else playOnline(text, btn, token, i + 1); });
+  }
+  function speak(text, btn) {
+    if (!text) return;
+    stopSpeech();
+    const token = speakToken;
+    setBusy(btn, true);
+    const voices = hasSynth ? speechSynthesis.getVoices() : [];
+    if (!hasSynth || (voices.length && !jaVoice)) return playOnline(text, btn, token);
+    // 有日语语音，或语音列表还没加载（iOS）：先试系统语音，1.5 秒没开口就换在线发音
     const u = new SpeechSynthesisUtterance(text);
     u.lang = 'ja-JP'; u.rate = 0.9;
     if (jaVoice) u.voice = jaVoice;
+    let started = false;
+    u.onstart = () => { started = true; };
+    u.onend = () => token === speakToken && setBusy(btn, false);
+    u.onerror = () => { if (token === speakToken && !started) playOnline(text, btn, token); };
     speechSynthesis.speak(u);
+    setTimeout(() => { if (token === speakToken && !started && !speechSynthesis.speaking) { speechSynthesis.cancel(); playOnline(text, btn, token); } }, 1500);
+  }
+
+  // ---------------------------------------------------------------- feedback（音效 + 震动 + 动效）
+  const AC = window.AudioContext || window.webkitAudioContext;
+  let ac = null;
+  function tone(notes, { type = 'sine', gain = 0.12, gap = 0.09, dur = 0.16 } = {}) {
+    if (!settings.sfx || !AC) return;
+    try {
+      ac = ac || new AC();
+      if (ac.state === 'suspended') ac.resume();
+      const t0 = ac.currentTime;
+      notes.forEach((f, i) => {
+        const o = ac.createOscillator(), g = ac.createGain();
+        o.type = type; o.frequency.value = f;
+        const t = t0 + i * gap;
+        g.gain.setValueAtTime(0, t);
+        g.gain.linearRampToValueAtTime(gain, t + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+        o.connect(g).connect(ac.destination);
+        o.start(t); o.stop(t + dur + 0.02);
+      });
+    } catch {}
+  }
+  const buzz = p => { if (settings.haptics && navigator.vibrate) navigator.vibrate(p); };
+  const fx = {
+    tap() { tone([1400], { type: 'triangle', gain: 0.035, dur: 0.04 }); buzz(8); },
+    correct() { tone([880, 1318.5], { gain: 0.11, gap: 0.08, dur: 0.22 }); buzz(18); },
+    combo() { tone([880, 1108.7, 1318.5, 1760], { gain: 0.09, gap: 0.06, dur: 0.2 }); buzz([12, 40, 12]); },
+    wrong() { tone([220, 185], { type: 'triangle', gain: 0.13, gap: 0.11, dur: 0.2 }); buzz([40, 50, 40]); },
+    finish() { tone([523.3, 659.3, 784, 1046.5], { gain: 0.1, gap: 0.1, dur: 0.35 }); buzz([20, 60, 20]); },
+  };
+
+  // 按下时的水波纹
+  const PRESSABLE = '.opt, .mode-btn, .deck-card, .btn, .next-btn, .icon-btn, .seg button, .set-row';
+  document.addEventListener('pointerdown', e => {
+    const el = e.target.closest(PRESSABLE);
+    if (!el || el.disabled) return;
+    const r = el.getBoundingClientRect();
+    const size = Math.max(r.width, r.height) * 2.2;
+    const rp = document.createElement('span');
+    rp.className = 'ripple';
+    rp.style.cssText = `width:${size}px;height:${size}px;left:${e.clientX - r.left - size / 2}px;top:${e.clientY - r.top - size / 2}px`;
+    el.appendChild(rp);
+    setTimeout(() => rp.remove(), 650);
+    if (!el.classList.contains('opt')) fx.tap();
+  }, { passive: true });
+
+  // 答对时从选项里迸出的小彩点
+  function burst(el) {
+    const r = el.getBoundingClientRect();
+    const colors = ['var(--matcha)', 'var(--gold)', 'var(--ai)', 'var(--shu)'];
+    for (let i = 0; i < 14; i++) {
+      const d = document.createElement('i');
+      d.className = 'spark';
+      const a = Math.random() * Math.PI * 2, dist = 40 + Math.random() * 60;
+      d.style.cssText = `left:${r.left + 26}px;top:${r.top + r.height / 2}px;background:${colors[i % 4]};--dx:${Math.cos(a) * dist}px;--dy:${Math.sin(a) * dist - 20}px`;
+      document.body.appendChild(d);
+      setTimeout(() => d.remove(), 700);
+    }
   }
 
   // ---------------------------------------------------------------- data
@@ -376,7 +473,7 @@
       </div>`;
     $app.querySelectorAll('.opt').forEach(b => b.onclick = () => answer(+b.dataset.i));
     const sp = $app.querySelector('[data-speak]');
-    if (sp) sp.onclick = () => speak(q.speakText);
+    if (sp) sp.onclick = () => speak(q.speakText, sp);
     $app.querySelector('[data-quit]').onclick = () => {
       if (session.pos === 0 && !session.answered || confirm('退出本轮练习？已答的题会保留进度。')) { session = null; history.back(); }
     };
@@ -405,6 +502,11 @@
       record(entry.unit.key, ok);
       if (ok) session.correct++;
     }
+    session.combo = ok ? (session.combo || 0) + 1 : 0;
+    session.bestCombo = Math.max(session.bestCombo || 0, session.combo);
+    const picked = $app.querySelectorAll('.opt')[i];
+    if (ok) { burst(picked); session.combo >= 3 && session.combo % 3 === 0 ? fx.combo() : fx.correct(); $app.querySelector('.qcard').classList.add('glow'); }
+    else { fx.wrong(); $app.querySelector('.qcard').classList.add('nope'); }
     if (!ok && !session.seenWrong.has(entry.unit.key)) {
       session.seenWrong.add(entry.unit.key);
       session.wrongs.push(q);
@@ -412,20 +514,19 @@
       const at = Math.min(session.queue.length, session.pos + 4);
       session.queue.splice(at, 0, { unit: entry.unit, retry: true });
     }
-    if (navigator.vibrate && !ok) navigator.vibrate(60);
 
     const showAnswerLine = entry.unit.type === 'vocab' || !ok;
     $app.querySelector('#fb').innerHTML = `
       <div class="feedback">
-        <div class="verdict ${ok ? 'ok' : 'ng'}">${ok ? '◎ 正解！' : '✕ 不对哦'}
+        <div class="verdict ${ok ? 'ok' : 'ng'}">${ok ? '◎ 正解！' : '✕ 不对哦'}${ok && session.combo >= 3 ? `<span class="combo">连对 ×${session.combo}</span>` : ''}
           ${canSpeak && q.speakText ? `<button class="icon-btn" data-speak2 aria-label="朗读" style="margin-left:auto;width:34px;height:34px">${ICON.sound}</button>` : ''}
         </div>
         ${showAnswerLine ? `<div class="answer-line">${entry.unit.type === 'vocab' ? q.answerHtml : '正确答案：' + q.answerHtml}</div>` : ''}
         ${q.explainHtml ? `<div class="explain">${q.explainHtml}</div>` : ''}
       </div>`;
     const s2 = $app.querySelector('[data-speak2]');
-    if (s2) s2.onclick = () => speak(q.speakText);
-    if (settings.autoSpeak && q.speakText) speak(q.speakText);
+    if (s2) s2.onclick = () => speak(q.speakText, s2);
+    if (settings.autoSpeak && q.speakText) speak(q.speakText, s2);
     $app.querySelector('.progress i').style.width = `${((session.pos + 1) / session.queue.length) * 100}%`;
     $app.querySelector('.counter').textContent = `${session.pos + 1}/${session.queue.length}`;
     const last = session.pos + 1 >= session.queue.length;
@@ -461,6 +562,11 @@
           <button class="btn primary" data-again>再来一轮</button>
         </div>
       </div>`;
+    fx.finish();
+    const scoreEl = $app.querySelector('.score');
+    let n = 0; const tick = () => { scoreEl.firstChild.textContent = n; if (n++ < s.correct) setTimeout(tick, Math.max(20, 500 / (s.correct || 1))); };
+    tick();
+    if (s.bestCombo >= 3) $app.querySelector('.label').insertAdjacentHTML('beforeend', `<br><small>最高连对 ${s.bestCombo} 题</small>`);
     const back = () => { const id = s.deckId; session = null; location.replace(`#/deck/${encodeURIComponent(id)}`); };
     $app.querySelectorAll('[data-home]').forEach(b => b.onclick = back);
     $app.querySelector('[data-again]').onclick = () => { const { deckId, mode } = s; history.replaceState(null, '', `#/deck/${encodeURIComponent(deckId)}`); startSession(deckId, mode); };
@@ -476,7 +582,9 @@
       <div class="settings">
         <div class="set-group">
           <div class="set-row"><div class="l">假名注音<small>汉字上方的平假名读音</small></div>${seg('furigana', [['always', '一直显示'], ['after', '答后显示']])}</div>
-          <div class="set-row"><div class="l">答题后自动朗读<small>${canSpeak ? '使用系统自带的日语语音' : '此浏览器不支持朗读'}</small></div>${seg('autoSpeak', [['false', '关'], ['true', '开']])}</div>
+          <div class="set-row"><div class="l">答题后自动朗读<small>系统没有日语语音时自动用在线发音</small></div>${seg('autoSpeak', [['false', '关'], ['true', '开']])}</div>
+          <div class="set-row"><div class="l">音效<small>答对 / 答错的提示音</small></div>${seg('sfx', [['false', '关'], ['true', '开']])}</div>
+          <div class="set-row"><div class="l">震动反馈<small>仅部分安卓手机支持</small></div>${seg('haptics', [['false', '关'], ['true', '开']])}</div>
           <div class="set-row"><div class="l">每轮题数</div>${seg('roundSize', [[10, '10'], [20, '20'], [30, '30'], [50, '50']])}</div>
         </div>
         <div class="set-group">
@@ -487,7 +595,7 @@
       </div>`;
     $app.querySelectorAll('[data-set]').forEach(g => g.querySelectorAll('button').forEach(b => b.onclick = () => {
       const k = g.dataset.set; let v = b.dataset.v;
-      if (k === 'roundSize') v = +v; if (k === 'autoSpeak') v = v === 'true';
+      if (k === 'roundSize') v = +v; if (['autoSpeak', 'sfx', 'haptics'].includes(k)) v = v === 'true';
       settings[k] = v; saveSettings(); viewSettings();
     }));
     $app.querySelector('[data-refresh]').onclick = () => location.reload();
@@ -499,7 +607,7 @@
   // ---------------------------------------------------------------- router
   function route() {
     const h = location.hash || '#/';
-    if (canSpeak) speechSynthesis.cancel();
+    stopSpeech();
     if (h.startsWith('#/deck/')) viewDeck(decodeURIComponent(h.slice(7)));
     else if (h === '#/quiz') viewQuiz();
     else if (h === '#/result') viewResult();

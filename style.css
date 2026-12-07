@@ -333,3 +333,39 @@ rt { font-size: .5em; color: var(--ink-2); font-weight: 400; letter-spacing: 0; 
 /* furigana 显示控制 */
 .hide-rt rt { visibility: hidden; }
 .qcard:not(.revealed) .rt-hold rt { visibility: hidden; }
+
+/* ---------- 触感反馈 ---------- */
+.opt, .mode-btn, .deck-card, .btn, .next-btn, .icon-btn, .seg button, .set-row { position: relative; overflow: hidden; }
+.ripple {
+  position: absolute; border-radius: 50%; pointer-events: none;
+  background: currentColor; opacity: .14; transform: scale(0);
+  animation: ripple .6s ease-out forwards;
+}
+@keyframes ripple { to { transform: scale(1); opacity: 0; } }
+.opt:active, .mode-btn:active, .deck-card:active, .btn:active { transform: scale(.97); }
+.opt, .mode-btn, .deck-card, .btn, .next-btn { transition: transform .12s cubic-bezier(.3, 1.5, .6, 1), border-color .15s, background .15s, box-shadow .15s; }
+@media (hover: hover) {
+  .opt:hover, .mode-btn:hover, .deck-card:hover, .btn:hover { box-shadow: 0 2px 4px rgba(60,50,30,.08), 0 10px 28px rgba(60,50,30,.12); transform: translateY(-1px); }
+}
+.opt.correct { animation: pop .38s cubic-bezier(.3, 1.6, .5, 1); }
+@keyframes pop { 0% { transform: scale(1); } 40% { transform: scale(1.04); } 100% { transform: scale(1); } }
+.qcard.glow { box-shadow: 0 0 0 3px var(--matcha-soft), 0 0 0 4px var(--matcha), var(--shadow); transition: box-shadow .25s; }
+.qcard.nope { animation: cardNope .4s; }
+@keyframes cardNope { 0%,100% { transform: none; } 20% { transform: translateX(-6px) rotate(-.6deg); } 60% { transform: translateX(5px) rotate(.4deg); } }
+.spark {
+  position: fixed; width: 7px; height: 7px; border-radius: 50%; pointer-events: none; z-index: 20;
+  animation: spark .65s cubic-bezier(.15, .7, .3, 1) forwards;
+}
+@keyframes spark { to { transform: translate(var(--dx), var(--dy)) scale(.2); opacity: 0; } }
+.combo {
+  font-size: 12px; font-weight: 700; color: #fff; background: var(--gold);
+  padding: 2px 9px; border-radius: 99px; margin-left: 4px;
+  animation: stamp .4s cubic-bezier(.2, 1.6, .4, 1);
+}
+.icon-btn.speaking { color: var(--ai); }
+.icon-btn.speaking::after {
+  content: ""; position: absolute; inset: 4px; border-radius: 50%;
+  border: 2px solid var(--ai); animation: speakPulse 1s ease-out infinite;
+}
+@keyframes speakPulse { from { transform: scale(.6); opacity: .9; } to { transform: scale(1.25); opacity: 0; } }
+.progress i { transition: width .45s cubic-bezier(.3, 1.4, .5, 1); }
