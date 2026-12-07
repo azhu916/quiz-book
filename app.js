@@ -41,7 +41,7 @@
   const saveProgress = () => { LS.set('kb.progress', progress); LS.set('kb.days', days); LS.set('kb.stats', stats); };
   const savePet = () => LS.set('kb.pet', pet);
 
-  const APP_VERSION = '2026.12.08-3';  // 每次发布改一下，设置页底部会显示
+  const APP_VERSION = '2026.12.08-4';  // 每次发布改一下，设置页底部会显示
   const DAY = 86400000;
   const INTERVALS = [0, 1, 2, 4, 8, 16, 32].map(d => d * DAY);
   const MASTERED_BOX = 4;
@@ -506,7 +506,6 @@
         homeLayout.walking.map((id, i) =>
         `<div class="cat walker" data-cat="${id}" style="top:${pct(70 - V.walk.h - i * 3, Room.H)};width:${pct(V.walk.w, Room.W)};animation-delay:${-i * 11}s;z-index:${150 + i}">
           <div class="flip" style="animation-delay:${-i * 11}s"><div class="f0">${catSVG(id, 'walk')}</div><div class="f1">${catSVG(id, 'walk', { frame: 1 })}</div></div></div>`).join('');
-      if (!house().items.length) hint = '<div class="room-hint">房间空空的，去商店买点家具吧</div>';
     }
     const edit = id === 'room' ? `<button class="room-edit pbtn" data-edit>${editMode ? '完成' : Room.icon('hammer', 2) + '布置'}</button>` : '';
     return `<div class="room pbox ${editMode && id === 'room' ? 'editing' : ''}" id="${id}">${Room.shell(pet.home.cur, night)}${furn}${cats}${night ? '<div class="night-tint"></div>' : ''}${hint}${edit}</div>`;
