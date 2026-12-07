@@ -398,3 +398,9 @@ rt { font-size: .48em; color: var(--ink-2); font-family: var(--sans); font-weigh
 .room .cat.held { cursor: grabbing; transform-origin: 50% 0; animation: dangle .9s steps(2) infinite; }
 .room .cat.held svg { width: 100%; height: auto; }
 @keyframes dangle { 0% { transform: rotate(-6deg); } 50% { transform: rotate(6deg); } }
+.room .cat.stroll { position: absolute; }
+.room .cat.stroll .legs { position: relative; }
+.room .cat.stroll .legs.flipx { transform: scaleX(-1); }
+.room .cat.stroll .f0, .room .cat.stroll .f1 { animation: legs .5s steps(1) infinite; }
+.room .cat.stroll .f1 { position: absolute; inset: 0; animation-delay: -.25s; }
+.room .cat.stroll.paused .f0, .room .cat.stroll.paused .f1 { animation-play-state: paused; }

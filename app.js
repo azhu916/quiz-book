@@ -41,7 +41,7 @@
   const saveProgress = () => { LS.set('kb.progress', progress); LS.set('kb.days', days); LS.set('kb.stats', stats); };
   const savePet = () => LS.set('kb.pet', pet);
 
-  const APP_VERSION = '2026.12.08-4';  // 每次发布改一下，设置页底部会显示
+  const APP_VERSION = '2026.12.08-5';  // 每次发布改一下，设置页底部会显示
   const DAY = 86400000;
   const INTERVALS = [0, 1, 2, 4, 8, 16, 32].map(d => d * DAY);
   const MASTERED_BOX = 4;
@@ -472,20 +472,122 @@
   const zOf = it => { const f = Room.FURN[it.f]; return f.layer === 'rug' ? 2 : f.layer === 'wall' ? 4 : 10 + it.y + f.h; };
   let editMode = false, selIdx = -1;
 
-  let homeLayout = null; // 一次访问内固定猫的位置
-  const layoutKey = () => ownedIds().join(',') + '|' + pet.home.cur + '|' + house().items.map(it => `${it.f}${it.x},${it.y}${it.flip ? 'f' : ''}`).join(';');
   // 家具上猫能趴的位置（房间坐标，y 是猫的底边）
   const furnSpots = () => house().items.filter(it => Room.FURN[it.f] && Room.FURN[it.f].spot).map(it => {
     const f = Room.FURN[it.f];
     return { x: it.x + (it.flip ? f.w - f.spot.x : f.spot.x), y: it.y + f.spot.y, z: zOf(it) + 1 };
   });
-  function layoutRoom() {
+
+  // ---------------------------------------------------------------- 猫的日常
+  // 每只猫在 趴着 lie / 睡觉 sleep / 走路 walk 之间随机切换；
+  // 走累了会自己找个空位置（家具或地板）趴下。拎起来放下后过一会儿也会再起来走。
+  let sim = null, simTimer = 0, simLast = 0;
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const MAX_WALKERS = 2, WALK_SPEED = 7; // 房间像素/秒
+  const simKey = () => ownedIds().join(',') + '|' + pet.home.cur + '|' + house().items.map(it => `${it.f}${it.x},${it.y}${it.flip ? 'f' : ''}`).join(';');
+  const spotKey = s => s.x + ',' + s.y;
+  const allSpots = () => furnSpots().concat(Room.FLOOR_SPOTS.map(s => ({ ...s, z: 10 + s.y })));
+  const sleepy = () => isNight() ? 0.6 : 0.35;
+  function freeSpots(exceptId) {
+    const used = new Set();
+    Object.values(sim.cats).forEach(c => { if (c.id === exceptId) return; if (c.spot && c.mode !== 'walk') used.add(spotKey(c.spot)); if (c.goal && c.goal.spot) used.add(spotKey(c.goal.spot)); });
+    return allSpots().filter(s => !used.has(spotKey(s)));
+  }
+  const walkersNow = () => Object.values(sim.cats).filter(c => c.mode === 'walk').length;
+  const floorPoint = () => ({ x: rand(12, Room.W - 12), y: rand(Room.FLOOR_Y + 12, Room.H - 2) });
+  function initSim() {
+    sim = { key: simKey(), cats: {} };
     const ids = shuffle(ownedIds());
     const spots = shuffle(furnSpots()).concat(shuffle(Room.FLOOR_SPOTS).map(s => ({ ...s, z: 10 + s.y })));
-    const nWalk = ids.length >= 2 ? Math.min(2, Math.floor(ids.length / 3) + 1) : 0;
-    const walking = ids.slice(0, nWalk);
-    const lying = ids.slice(nWalk, nWalk + spots.length).map((id, i) => ({ id, spot: spots[i], sleep: Math.random() < 0.4 }));
-    return { key: layoutKey(), lying, walking };
+    const nWalk = ids.length >= 2 ? 1 : 0;
+    ids.forEach((id, i) => {
+      const spot = spots[i - nWalk];
+      if (i < nWalk || !spot) startWalk(sim.cats[id] = { id, ...floorPoint() });
+      else sim.cats[id] = { id, mode: Math.random() < sleepy() ? 'sleep' : 'lie', spot, x: spot.x, y: spot.y, t: rand(4, 18) };
+    });
+  }
+  function startWalk(c) {
+    c.mode = 'walk'; c.spot = null; c.budget = rand(5, 16);
+    if (c.x == null || c.y < Room.FLOOR_Y + 8) { const p = floorPoint(); c.x = c.x ?? p.x; c.y = Math.max(c.y ?? p.y, Room.FLOOR_Y + 12); }
+    c.goal = floorPoint();
+  }
+  function settle(c, spot, asleep = false) {
+    c.mode = asleep ? 'sleep' : 'lie'; c.spot = spot; c.goal = null; c.x = spot.x; c.y = spot.y;
+    c.t = asleep ? rand(15, 40) : rand(8, 22); c.pop = true;
+  }
+  function stepCat(c, dt) {
+    if (c.mode === 'held') return;
+    if (c.pauseUntil && Date.now() < c.pauseUntil) return;
+    if (c.mode === 'lie' || c.mode === 'sleep') {
+      if ((c.t -= dt) > 0) return;
+      const r = Math.random();
+      if (c.mode === 'sleep') { if (r < 0.35 && walkersNow() < MAX_WALKERS) startWalk(c); else { c.mode = 'lie'; c.t = rand(6, 16); } }
+      else if (r < 0.45 && walkersNow() < MAX_WALKERS) startWalk(c);
+      else if (r < 0.45 + sleepy() * 0.6) { c.mode = 'sleep'; c.t = rand(15, 40); }
+      else c.t = rand(6, 16);
+      return;
+    }
+    // 走路：朝目标走，到了就换下一个目标，走够了就找位置趴下
+    c.budget -= dt;
+    const dx = c.goal.x - c.x, dy = c.goal.y - c.y, d = Math.hypot(dx, dy), step = WALK_SPEED * dt;
+    if (Math.abs(dx) > 0.5) c.dir = dx > 0 ? 1 : -1;
+    if (d > step) { c.x += dx / d * step; c.y += dy / d * step; return; }
+    c.x = c.goal.x; c.y = c.goal.y;
+    if (c.goal.spot) { settle(c, c.goal.spot, Math.random() < sleepy() * 0.5); return; }
+    if (c.budget > 0) { c.goal = floorPoint(); return; }
+    const free = freeSpots(c.id);
+    const furn = free.filter(s => !Room.FLOOR_SPOTS.some(f => f.x === s.x && f.y === s.y));
+    const spot = (furn.length && Math.random() < 0.65) ? pick(furn) : pick(free);
+    if (!spot) { c.budget = rand(3, 8); c.goal = floorPoint(); return; }
+    // 先走到家具前面的地板上，再跳上去
+    c.goal = { x: spot.x, y: Math.max(Room.FLOOR_Y + 10, Math.min(Room.H - 2, spot.y + 6)), spot };
+    if (spot.y >= Room.FLOOR_Y + 10) c.goal.y = spot.y;
+  }
+  function renderCat(c, el) {
+    const V = PC.VIEWS, happy = c.happyUntil && Date.now() < c.happyUntil;
+    const look = c.mode + (happy ? 'h' : '');
+    if (el.dataset.look !== look && c.mode !== 'held') {
+      el.dataset.look = look;
+      if (c.mode === 'walk') {
+        el.className = 'cat stroll';
+        el.style.width = pct(V.walk.w, Room.W);
+        el.innerHTML = `<div class="legs"><div class="f0">${catSVG(c.id, 'walk', { mood: happy ? 'happy' : 'normal' })}</div><div class="f1">${catSVG(c.id, 'walk', { frame: 1, mood: happy ? 'happy' : 'normal' })}</div></div>`;
+      } else {
+        el.className = 'cat lie';
+        el.style.width = pct(V.lie.w, Room.W);
+        el.innerHTML = catSVG(c.id, 'lie', { mood: happy ? 'happy' : c.mode === 'sleep' ? 'sleep' : 'normal' }) + (c.mode === 'sleep' && !happy ? '<span class="zzz" style="left:15%;top:-10%">z</span>' : '');
+      }
+    }
+    if (c.mode === 'held') return;
+    el.classList.toggle('paused', !!(c.pauseUntil && Date.now() < c.pauseUntil));
+    if (c.pop) { c.pop = false; el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); }
+    if (c.mode === 'walk') {
+      const legs = el.firstElementChild; if (legs) legs.classList.toggle('flipx', c.dir < 0);
+      el.style.left = pct(Math.round(c.x) - V.walk.w / 2, Room.W); el.style.top = pct(Math.round(c.y) - V.walk.h, Room.H); el.style.zIndex = 10 + Math.round(c.y);
+    } else {
+      el.style.left = pct(c.x - V.lie.w / 2, Room.W); el.style.top = pct(c.y - V.lie.h, Room.H); el.style.zIndex = c.spot.z;
+    }
+  }
+  function mountCats() {
+    const roomEl = document.getElementById('room');
+    if (!roomEl) return;
+    if (!sim || sim.key !== simKey()) initSim();
+    Object.values(sim.cats).forEach(c => {
+      const el = document.createElement('div');
+      el.dataset.cat = c.id;
+      roomEl.insertBefore(el, roomEl.querySelector('.night-tint, .room-edit'));
+      if (c.mode === 'held') settle(c, { x: c.x, y: Math.max(c.y, Room.FLOOR_Y + 9), z: 10 + c.y });
+      renderCat(c, el);
+      bindCat(el, c);
+    });
+    clearInterval(simTimer); simLast = performance.now();
+    simTimer = setInterval(() => {
+      const room = document.getElementById('room');
+      if (!room || editMode || room.classList.contains('editing')) { clearInterval(simTimer); return; }
+      const now = performance.now(), dt = Math.min(0.3, (now - simLast) / 1000); simLast = now;
+      if (document.hidden) return;
+      room.querySelectorAll('.cat').forEach(el => { const c = sim.cats[el.dataset.cat]; if (c) { stepCat(c, dt); renderCat(c, el); } });
+    }, 100);
   }
   function furnHTML(it, i, night) {
     const f = Room.FURN[it.f];
@@ -493,20 +595,10 @@
     return `<div class="furn ${it.flip ? 'flip' : ''} ${editMode && i === selIdx ? 'sel' : ''}" data-fi="${i}" style="left:${pct(it.x, Room.W)};top:${pct(it.y, Room.H)};width:${pct(f.w, Room.W)};z-index:${zOf(it)}">${Room.furn(it.f, night)}</div>`;
   }
   // withCats=false：商店预览 / 布置模式
-  function roomHTML({ withCats = true, id = 'room' } = {}) {
+  function roomHTML({ id = 'room' } = {}) {
     const night = isNight();
     const furn = house().items.map((it, i) => furnHTML(it, i, night)).join('');
-    let cats = '', hint = '';
-    if (withCats) {
-      if (!homeLayout || homeLayout.key !== layoutKey()) homeLayout = layoutRoom();
-      const V = PC.VIEWS;
-      cats = homeLayout.lying.map(({ id, spot, sleep }) =>
-        `<div class="cat lie" data-cat="${id}" style="left:${pct(spot.x - V.lie.w / 2, Room.W)};top:${pct(spot.y - V.lie.h, Room.H)};width:${pct(V.lie.w, Room.W)};z-index:${spot.z}">${catSVG(id, 'lie', { mood: sleep ? 'sleep' : 'normal' })}
-          ${sleep ? `<span class="zzz" style="left:15%;top:-10%">z</span>` : ''}</div>`).join('') +
-        homeLayout.walking.map((id, i) =>
-        `<div class="cat walker" data-cat="${id}" style="top:${pct(70 - V.walk.h - i * 3, Room.H)};width:${pct(V.walk.w, Room.W)};animation-delay:${-i * 11}s;z-index:${150 + i}">
-          <div class="flip" style="animation-delay:${-i * 11}s"><div class="f0">${catSVG(id, 'walk')}</div><div class="f1">${catSVG(id, 'walk', { frame: 1 })}</div></div></div>`).join('');
-    }
+    const cats = '', hint = ''; // 猫由 mountCats() 放进去
     const edit = id === 'room' ? `<button class="room-edit pbtn" data-edit>${editMode ? '完成' : Room.icon('hammer', 2) + '布置'}</button>` : '';
     return `<div class="room pbox ${editMode && id === 'room' ? 'editing' : ''}" id="${id}">${Room.shell(pet.home.cur, night)}${furn}${cats}${night ? '<div class="night-tint"></div>' : ''}${hint}${edit}</div>`;
   }
@@ -523,7 +615,7 @@
         <button class="icon-btn pbox pbtn" data-go="#/settings" aria-label="设置">${ICON.gear}</button>
       </div>`;
     if (editMode) {
-      $app.innerHTML = top + roomHTML({ withCats: false }) + editPanelHTML();
+      $app.innerHTML = top + roomHTML() + editPanelHTML();
       bindEdit();
       return;
     }
@@ -568,7 +660,7 @@
   function bindEdit() {
     const roomEl = document.getElementById('room');
     const items = house().items;
-    const finish = () => { editMode = false; selIdx = -1; homeLayout = null; viewHome(); };
+    const finish = () => { editMode = false; selIdx = -1; viewHome(); };
     roomEl.querySelector('[data-edit]').onclick = finish;
     $app.querySelector('[data-done]').onclick = finish;
     roomEl.addEventListener('pointerdown', e => { if (!e.target.closest('.furn') && !e.target.closest('[data-edit]') && selIdx >= 0) { selIdx = -1; viewHome(); } });
@@ -612,25 +704,26 @@
   function bindRoom() {
     const roomEl = document.getElementById('room');
     if (!roomEl) return;
-    roomEl.querySelectorAll('.cat').forEach(el => {
-      // 轻点 = 摸摸；按住拖动 = 把猫拎起来
-      el.onpointerdown = e => {
-        e.preventDefault();
-        const sx = e.clientX, sy = e.clientY;
-        let drag = false;
-        try { el.setPointerCapture(e.pointerId); } catch {}
-        el.onpointermove = ev => {
-          if (!drag && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 8) return;
-          if (!drag) { drag = true; pickUpCat(el); }
-          moveHeldCat(el, ev);
-        };
-        el.onpointerup = el.onpointercancel = ev => {
-          el.onpointermove = el.onpointerup = el.onpointercancel = null;
-          if (drag) dropCat(el, ev); else if (ev.type === 'pointerup') petCat(el, ev);
-        };
-      };
-    });
+    mountCats();
     roomEl.querySelector('[data-edit]').onclick = () => { editMode = true; selIdx = -1; viewHome(); };
+  }
+  // 轻点 = 摸摸；按住拖动 = 把猫拎起来
+  function bindCat(el, c) {
+    el.onpointerdown = e => {
+      e.preventDefault();
+      const sx = e.clientX, sy = e.clientY;
+      let drag = false;
+      try { el.setPointerCapture(e.pointerId); } catch {}
+      el.onpointermove = ev => {
+        if (!drag && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 8) return;
+        if (!drag) { drag = true; pickUpCat(el, c); }
+        moveHeldCat(el, ev);
+      };
+      el.onpointerup = el.onpointercancel = ev => {
+        el.onpointermove = el.onpointerup = el.onpointercancel = null;
+        if (drag) dropCat(el, c, ev); else if (ev.type === 'pointerup') petCat(el, c, ev);
+      };
+    };
   }
   function catBubble(el, text) {
     const roomEl = document.getElementById('room');
@@ -647,16 +740,15 @@
   const WAKE_LINES = ['にゃっ！？（吓一跳）', 'ねむい…（还想睡…）', 'なに〜？（干嘛呀）'];
   const HELD_LINES = ['はなして〜（放我下来）', 'にゃ〜ん（被拎起来了）', 'たかい！（好高！）', 'どこいくの？（去哪呀）'];
   const DROP_LINES = ['ふぅ…（呼）', 'ここいいね（这里不错）', 'にゃ（嗯）', 'すたっ（稳稳落地）'];
-  function pickUpCat(el) {
-    const id = el.dataset.cat;
-    const entry = homeLayout.lying.find(l => l.id === id);
-    const wasAsleep = !!(entry && entry.sleep);
-    el.className = 'cat held';
+  function pickUpCat(el, c) {
+    const wasAsleep = c.mode === 'sleep';
+    c.mode = 'held'; c.goal = null; c.spot = null;
+    el.className = 'cat held'; el.dataset.look = 'held';
     el.style.width = pct(PC.VIEWS.front.w, Room.W);
     el.style.zIndex = 700;
-    el.innerHTML = catSVG(id, 'front', { mood: wasAsleep ? 'sad' : 'normal' });
+    el.innerHTML = catSVG(c.id, 'front', { mood: wasAsleep ? 'sad' : 'normal' });
     fx.meow();
-    catBubble(el, `${PC.byId[id].name}：${pick(wasAsleep ? WAKE_LINES : HELD_LINES)}`);
+    catBubble(el, `${PC.byId[c.id].name}：${pick(wasAsleep ? WAKE_LINES : HELD_LINES)}`);
   }
   function roomPoint(ev) {
     const rr = document.getElementById('room').getBoundingClientRect(), k = Room.W / rr.width;
@@ -668,36 +760,30 @@
     el.style.left = pct(Math.max(-4, Math.min(Room.W - w + 4, p.x - w / 2)), Room.W);
     el.style.top = pct(Math.max(-4, Math.min(Room.H - 12, p.y - 3)), Room.H);
   }
-  function dropCat(el, ev) {
-    const id = el.dataset.cat, p = roomPoint(ev);
+  function dropCat(el, c, ev) {
+    const p = roomPoint(ev);
     const feetX = p.x, feetY = p.y - 3 + PC.VIEWS.front.h;
-    // 放在家具附近就趴到家具上，否则落到地板上
+    // 放在空着的家具位置附近就趴上去，否则落到地板上
     let best = null, bestD = 14;
-    for (const s of furnSpots()) { const d = Math.hypot(s.x - feetX, (s.y - feetY) * 1.3); if (d < bestD) { best = s; bestD = d; } }
+    for (const s of freeSpots(c.id)) { const d = Math.hypot(s.x - feetX, (s.y - feetY) * 1.3); if (d < bestD) { best = s; bestD = d; } }
     const hw = PC.VIEWS.lie.w / 2;
     const y = Math.max(Room.FLOOR_Y + 9, Math.min(Room.H - 1, Math.round(feetY)));
-    const spot = best || { x: Math.max(hw, Math.min(Room.W - hw, Math.round(feetX))), y, z: 10 + y };
-    homeLayout.walking = homeLayout.walking.filter(w => w !== id);
-    homeLayout.lying = homeLayout.lying.filter(l => l.id !== id).concat({ id, spot, sleep: false });
-    viewHome();
-    const landed = document.querySelector(`#room .cat[data-cat="${id}"]`);
-    if (landed) { landed.classList.add('pop'); catBubble(landed, `${PC.byId[id].name}：${pick(DROP_LINES)}`); }
+    settle(c, best || { x: Math.max(hw, Math.min(Room.W - hw, Math.round(feetX))), y, z: 10 + y });
+    c.t = rand(6, 14); // 过一会儿会自己起来
+    renderCat(c, el);
+    catBubble(el, `${PC.byId[c.id].name}：${pick(DROP_LINES)}`);
     fx.tap();
   }
-  function petCat(el, e) {
-    const id = el.dataset.cat, c = PC.byId[id];
+  function petCat(el, c, e) {
+    const name = PC.byId[c.id].name;
     fx.purr();
-    // 换成开心的表情
-    if (el.classList.contains('lie')) {
-      const old = el.innerHTML;
-      el.innerHTML = catSVG(id, 'lie', { mood: 'happy' });
-      setTimeout(() => { if (el.isConnected) el.innerHTML = old; }, 1600);
-    } else {
-      el.classList.add('paused');
-      setTimeout(() => el.classList.remove('paused'), 1600);
-    }
-    el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop');
-    catBubble(el, `${c.name}：${pick(LINES)}`);
+    if (c.mode === 'sleep') { c.mode = 'lie'; c.t = rand(8, 16); catBubble(el, `${name}：${pick(WAKE_LINES)}`); }
+    else catBubble(el, `${name}：${pick(LINES)}`);
+    c.happyUntil = Date.now() + 1600;
+    if (c.mode === 'walk') c.pauseUntil = Date.now() + 1600;
+    c.pop = true;
+    renderCat(c, el);
+    setTimeout(() => el.isConnected && renderCat(c, el), 1650);
     floatUp(e.clientX - 8, e.clientY - 20, Room.icon('heart', 2));
   }
 
@@ -1097,7 +1183,7 @@
         <button class="buy pbtn" data-food="${k}">${Room.icon('coin', 2)}${FOOD_PRICE[k]}</button></div>`).join('');
     $app.innerHTML = `
       <div class="topbar"><button class="icon-btn pbox pbtn" data-go="#/" aria-label="返回">${ICON.back}</button><div class="title">商店</div>${itemsHTML()}</div>
-      ${roomHTML({ withCats: false, id: 'shop-room' })}
+      ${roomHTML({ id: 'shop-room' })}
       <div class="seg shop-tabs">${tabs.map(([k, l]) => `<button class="${shopTab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>
       <div class="shop-list">${shopTab === 'house' ? houses : shopTab === 'food' ? food : furnList(shopTab)}</div>
       <div class="footer-note">${shopTab === 'house' ? '每间小屋的家具分开摆，搬家后在首页点「布置」' : shopTab === 'food' ? '零食用来驯服来访的猫 · 满亲密度的猫会送特别礼物' : '买到的家具会直接摆进当前小屋，在首页点「布置」拖动位置'}<br>答对一题 +2 金币 · 每轮 +5 · 满分再 +10 · 每日礼物 +20</div>`;
@@ -1186,7 +1272,7 @@
         stats = Object.assign({ correct: 0, answered: 0, seconds: 0, rounds: 0, perfect: 0 }, d.stats || {});
         pet = migratePet(d.pet || newPet());
         saveSettings(); saveProgress(); savePet();
-        homeLayout = null;
+        sim = null;
         toast('导入成功'); viewSettings();
       } catch (e) { toast('导入失败：' + e.message); }
     };
@@ -1234,7 +1320,7 @@
     $app.querySelector('[data-reset]').onclick = async () => {
       if (await askConfirm('确定清空所有数据？', '答题进度、道具、家具和猫咪都会删除，且不可撤销。', '清空')) {
         progress = {}; days = {}; stats = { correct: 0, answered: 0, seconds: 0, rounds: 0, perfect: 0 }; pet = newPet();
-        saveProgress(); savePet(); homeLayout = null; toast('已清空');
+        saveProgress(); savePet(); sim = null; toast('已清空');
       }
     };
   }
