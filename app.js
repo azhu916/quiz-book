@@ -473,13 +473,14 @@
 
   let homeLayout = null; // 一次访问内固定猫的位置
   const layoutKey = () => ownedIds().join(',') + '|' + pet.home.cur + '|' + house().items.map(it => `${it.f}${it.x},${it.y}${it.flip ? 'f' : ''}`).join(';');
+  // 家具上猫能趴的位置（房间坐标，y 是猫的底边）
+  const furnSpots = () => house().items.filter(it => Room.FURN[it.f] && Room.FURN[it.f].spot).map(it => {
+    const f = Room.FURN[it.f];
+    return { x: it.x + (it.flip ? f.w - f.spot.x : f.spot.x), y: it.y + f.spot.y, z: zOf(it) + 1 };
+  });
   function layoutRoom() {
     const ids = shuffle(ownedIds());
-    const furnSpots = shuffle(house().items.filter(it => Room.FURN[it.f] && Room.FURN[it.f].spot).map(it => {
-      const f = Room.FURN[it.f];
-      return { x: it.x + (it.flip ? f.w - f.spot.x : f.spot.x), y: it.y + f.spot.y, z: zOf(it) + 1 };
-    }));
-    const spots = furnSpots.concat(shuffle(Room.FLOOR_SPOTS).map(s => ({ ...s, z: 10 + s.y })));
+    const spots = shuffle(furnSpots()).concat(shuffle(Room.FLOOR_SPOTS).map(s => ({ ...s, z: 10 + s.y })));
     const nWalk = ids.length >= 2 ? Math.min(2, Math.floor(ids.length / 3) + 1) : 0;
     const walking = ids.slice(0, nWalk);
     const lying = ids.slice(nWalk, nWalk + spots.length).map((id, i) => ({ id, spot: spots[i], sleep: Math.random() < 0.4 }));
@@ -577,7 +578,7 @@
         const i = +el.dataset.fi, it = items[i];
         const k = Room.W / roomEl.getBoundingClientRect().width;
         const sx = e.clientX, sy = e.clientY, ox = it.x, oy = it.y;
-        el.setPointerCapture(e.pointerId);
+        try { el.setPointerCapture(e.pointerId); } catch {}
         el.classList.add('sel', 'dragging');
         el.onpointermove = ev => {
           const p = Room.clamp(it.f, ox + (ev.clientX - sx) * k, oy + (ev.clientY - sy) * k);
@@ -611,8 +612,77 @@
   function bindRoom() {
     const roomEl = document.getElementById('room');
     if (!roomEl) return;
-    roomEl.querySelectorAll('.cat').forEach(el => el.onclick = e => petCat(el, e));
+    roomEl.querySelectorAll('.cat').forEach(el => {
+      // 轻点 = 摸摸；按住拖动 = 把猫拎起来
+      el.onpointerdown = e => {
+        e.preventDefault();
+        const sx = e.clientX, sy = e.clientY;
+        let drag = false;
+        try { el.setPointerCapture(e.pointerId); } catch {}
+        el.onpointermove = ev => {
+          if (!drag && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 8) return;
+          if (!drag) { drag = true; pickUpCat(el); }
+          moveHeldCat(el, ev);
+        };
+        el.onpointerup = el.onpointercancel = ev => {
+          el.onpointermove = el.onpointerup = el.onpointercancel = null;
+          if (drag) dropCat(el, ev); else if (ev.type === 'pointerup') petCat(el, ev);
+        };
+      };
+    });
     roomEl.querySelector('[data-edit]').onclick = () => { editMode = true; selIdx = -1; viewHome(); };
+  }
+  function catBubble(el, text) {
+    const roomEl = document.getElementById('room');
+    if (!roomEl || !el.isConnected) return;
+    const rr = roomEl.getBoundingClientRect(), cr = el.getBoundingClientRect();
+    const b = document.createElement('div');
+    b.className = 'bubble pbox';
+    b.textContent = text;
+    b.style.left = Math.max(40, Math.min(rr.width - 40, cr.left - rr.left + cr.width / 2)) + 'px';
+    b.style.top = Math.max(22, cr.top - rr.top) + 'px';
+    roomEl.appendChild(b);
+    setTimeout(() => b.remove(), 1700);
+  }
+  const WAKE_LINES = ['にゃっ！？（吓一跳）', 'ねむい…（还想睡…）', 'なに〜？（干嘛呀）'];
+  const HELD_LINES = ['はなして〜（放我下来）', 'にゃ〜ん（被拎起来了）', 'たかい！（好高！）', 'どこいくの？（去哪呀）'];
+  const DROP_LINES = ['ふぅ…（呼）', 'ここいいね（这里不错）', 'にゃ（嗯）', 'すたっ（稳稳落地）'];
+  function pickUpCat(el) {
+    const id = el.dataset.cat;
+    const entry = homeLayout.lying.find(l => l.id === id);
+    const wasAsleep = !!(entry && entry.sleep);
+    el.className = 'cat held';
+    el.style.width = pct(PC.VIEWS.front.w, Room.W);
+    el.style.zIndex = 700;
+    el.innerHTML = catSVG(id, 'front', { mood: wasAsleep ? 'sad' : 'normal' });
+    fx.meow();
+    catBubble(el, `${PC.byId[id].name}：${pick(wasAsleep ? WAKE_LINES : HELD_LINES)}`);
+  }
+  function roomPoint(ev) {
+    const rr = document.getElementById('room').getBoundingClientRect(), k = Room.W / rr.width;
+    return { x: (ev.clientX - rr.left) * k, y: (ev.clientY - rr.top) * k };
+  }
+  function moveHeldCat(el, ev) {
+    const p = roomPoint(ev), w = PC.VIEWS.front.w;
+    // 手捏着后颈：猫的头顶在手指下方一点
+    el.style.left = pct(Math.max(-4, Math.min(Room.W - w + 4, p.x - w / 2)), Room.W);
+    el.style.top = pct(Math.max(-4, Math.min(Room.H - 12, p.y - 3)), Room.H);
+  }
+  function dropCat(el, ev) {
+    const id = el.dataset.cat, p = roomPoint(ev);
+    const feetX = p.x, feetY = p.y - 3 + PC.VIEWS.front.h;
+    // 放在家具附近就趴到家具上，否则落到地板上
+    let best = null, bestD = 14;
+    for (const s of furnSpots()) { const d = Math.hypot(s.x - feetX, (s.y - feetY) * 1.3); if (d < bestD) { best = s; bestD = d; } }
+    const hw = PC.VIEWS.lie.w / 2;
+    const y = Math.max(Room.FLOOR_Y + 9, Math.min(Room.H - 1, Math.round(feetY)));
+    const spot = best || { x: Math.max(hw, Math.min(Room.W - hw, Math.round(feetX))), y, z: 10 + y };
+    homeLayout.walking = homeLayout.walking.filter(w => w !== id);
+    homeLayout.lying = homeLayout.lying.filter(l => l.id !== id).concat({ id, spot, sleep: false });
+    viewHome();
+    const landed = document.querySelector(`#room .cat[data-cat="${id}"]`);
+    if (landed) { landed.classList.add('pop'); catBubble(landed, `${PC.byId[id].name}：${pick(DROP_LINES)}`); }
+    fx.tap();
   }
   function petCat(el, e) {
     const id = el.dataset.cat, c = PC.byId[id];
@@ -627,15 +697,7 @@
       setTimeout(() => el.classList.remove('paused'), 1600);
     }
     el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop');
-    const roomEl = document.getElementById('room');
-    const rr = roomEl.getBoundingClientRect(), cr = el.getBoundingClientRect();
-    const b = document.createElement('div');
-    b.className = 'bubble pbox';
-    b.textContent = `${c.name}：${pick(LINES)}`;
-    b.style.left = (cr.left - rr.left + cr.width / 2) + 'px';
-    b.style.top = (cr.top - rr.top) + 'px';
-    roomEl.appendChild(b);
-    setTimeout(() => b.remove(), 1700);
+    catBubble(el, `${c.name}：${pick(LINES)}`);
     floatUp(e.clientX - 8, e.clientY - 20, Room.icon('heart', 2));
   }
 

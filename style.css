@@ -353,7 +353,7 @@ rt { font-size: .48em; color: var(--ink-2); font-family: var(--sans); font-weigh
 .room .furn.flip svg { transform: scaleX(-1); }
 .room.editing .furn { cursor: grab; touch-action: none; outline: 1px dashed rgba(58, 44, 36, .45); outline-offset: -1px; }
 .room.editing .furn.sel { outline: 2px solid var(--orange); }
-.room.editing .furn.dragging { cursor: grabbing; filter: drop-shadow(0 3px 0 rgba(0, 0, 0, .25)); }
+.room.editing .furn.dragging { cursor: grabbing; outline: 2px solid var(--orange); }
 .room .night-tint { position: absolute; inset: 0; background: #1b1640; opacity: .18; pointer-events: none; z-index: 300; }
 .room .room-hint { z-index: 310; }
 .room .bubble { z-index: 600; }
@@ -393,3 +393,7 @@ rt { font-size: .48em; color: var(--ink-2); font-family: var(--sans); font-weigh
 .gift-cell.locked { opacity: .55; }
 .gift-cell .q { font-family: var(--pixel); font-size: 20px; line-height: 24px; color: var(--ink-3); }
 .gift-own { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 13px; }
+.room .cat { touch-action: none; }
+.room .cat.held { cursor: grabbing; transform-origin: 50% 0; animation: dangle .9s steps(2) infinite; }
+.room .cat.held svg { width: 100%; height: auto; }
+@keyframes dangle { 0% { transform: rotate(-6deg); } 50% { transform: rotate(6deg); } }
