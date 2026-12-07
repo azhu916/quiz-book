@@ -1,54 +1,61 @@
-/* 刷题本 — 静态刷题 PWA
- * 题库在 decks/ 目录，由 decks/index.json 列出。格式见 AGENTS.md。
- * 进度保存在浏览器 localStorage。
+/* 刷题本 — 像素风刷题 + 养猫
+ * 题库在 decks/ 目录，由 decks/index.json 列出，格式见 AGENTS.md。
+ * 进度、道具、猫咪都保存在浏览器 localStorage，可在设置里导出备份。
  */
 (() => {
   'use strict';
+  const PC = window.PixelCats, Room = window.Room;
 
-  // ---------------------------------------------------------------- storage
+  // ================================================================ 存储
   const LS = {
     get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
   };
   const DEFAULT_SETTINGS = { furigana: 'always', autoSpeak: false, roundSize: 20, sfx: true, haptics: true };
   let settings = Object.assign({}, DEFAULT_SETTINGS, LS.get('kb.settings', {}));
-  let progress = LS.get('kb.progress', {});   // key -> {b: box, d: dueTs, c: correct, w: wrong, t: lastTs}
-  let days = LS.get('kb.days', {});           // 'YYYY-MM-DD' -> answered count
+  let progress = LS.get('kb.progress', {});   // 题目 key -> {b 盒子, d 到期, c 对, w 错, t}
+  let days = LS.get('kb.days', {});           // 日期 -> 答题数
+  let stats = Object.assign({ correct: 0, answered: 0, seconds: 0, rounds: 0, perfect: 0 }, LS.get('kb.stats', {}));
+  let pet = LS.get('kb.pet', null) || newPet();
+  function newPet() {
+    return { items: { stick: 3, snack: 1, dry: 0 }, cats: { nico: { n: 1, aff: 0, at: Date.now() } }, seen: { nico: true }, giftDay: '', fav: 'nico', pets: {} };
+  }
   const saveSettings = () => LS.set('kb.settings', settings);
-  const saveProgress = () => { LS.set('kb.progress', progress); LS.set('kb.days', days); };
+  const saveProgress = () => { LS.set('kb.progress', progress); LS.set('kb.days', days); LS.set('kb.stats', stats); };
+  const savePet = () => LS.set('kb.pet', pet);
 
   const DAY = 86400000;
-  const INTERVALS = [0, 1, 2, 4, 8, 16, 32].map(d => d * DAY); // Leitner 盒子间隔
+  const INTERVALS = [0, 1, 2, 4, 8, 16, 32].map(d => d * DAY);
   const MASTERED_BOX = 4;
 
-  // ---------------------------------------------------------------- utils
+  // ================================================================ 工具
   const $app = document.getElementById('app');
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  const pick = a => a[Math.random() * a.length | 0];
   const hash = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
   const todayKey = (t = new Date()) => `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
   const KANJI = /[㐀-䶿一-鿿豈-﫿々〆ヶ]/;
   const HAS_KANA = /[぀-ヿ]/;
   const toHira = s => s.replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60));
+  const toKata = s => s.replace(/[ぁ-ゖ]/g, c => String.fromCharCode(c.charCodeAt(0) + 0x60));
   const plain = s => String(s ?? '').replace(/\{([^|{}]+)\|([^{}]+)\}/g, '$1');
   const reading = s => String(s ?? '').replace(/\{([^|{}]+)\|([^{}]+)\}/g, '$2');
+  const isNight = () => { const h = new Date().getHours(); return h >= 19 || h < 6; };
 
-  // 文本 → HTML：转义、{漢字|かんじ} 注音、___ 填空、换行
   function rich(s, { blank = true } = {}) {
     let h = esc(s).replace(/\{([^|{}]+)\|([^{}]+)\}/g, '<ruby>$1<rt>$2</rt></ruby>');
     if (blank) h = h.replace(/_{2,}|＿{2,}/g, '<span class="blank">　</span>');
     return h.replace(/\n/g, '<br>');
   }
-
-  // 根据 kana 自动给单词注音：諦める + あきらめる → <ruby>諦<rt>あきら</rt></ruby>める
+  // 諦める + あきらめる → <ruby>諦<rt>あきら</rt></ruby>める
   function autoRuby(jp, kana) {
     if (jp.includes('{')) return rich(jp, { blank: false });
     if (!kana || !KANJI.test(jp) || jp === kana) return esc(jp);
     const runs = [];
     for (const ch of jp) {
       const k = KANJI.test(ch);
-      if (runs.length && runs[runs.length - 1].k === k) runs[runs.length - 1].s += ch;
-      else runs.push({ k, s: ch });
+      if (runs.length && runs[runs.length - 1].k === k) runs[runs.length - 1].s += ch; else runs.push({ k, s: ch });
     }
     const re = new RegExp('^' + runs.map(r => r.k ? '(.+?)' : toHira(r.s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('') + '$');
     const m = toHira(kana).match(re);
@@ -56,16 +63,13 @@
     let gi = 1;
     return runs.map(r => r.k ? `<ruby>${esc(r.s)}<rt>${esc(m[gi++])}</rt></ruby>` : esc(r.s)).join('');
   }
-
   function toast(msg) {
     const el = document.getElementById('toast');
     el.textContent = msg; el.classList.add('show');
-    clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 1800);
+    clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 2000);
   }
 
-  // ---------------------------------------------------------------- speech
-  // 优先用系统日语语音；设备没有日语语音（很多安卓机、Windows）时改用在线发音
-  const canSpeak = true;
+  // ================================================================ 朗读
   const hasSynth = 'speechSynthesis' in window;
   let jaVoice = null;
   function pickVoice() {
@@ -100,6 +104,7 @@
     const p = audio.play();
     if (p && p.catch) p.catch(e => { if (e && e.name === 'NotAllowedError') { setBusy(btn, false); toast('请再点一次朗读'); } else playOnline(text, btn, token, i + 1); });
   }
+  // 优先系统日语语音；没有日语语音时（很多安卓机、Windows）改用在线发音
   function speak(text, btn) {
     if (!text) return;
     stopSpeech();
@@ -107,7 +112,6 @@
     setBusy(btn, true);
     const voices = hasSynth ? speechSynthesis.getVoices() : [];
     if (!hasSynth || (voices.length && !jaVoice)) return playOnline(text, btn, token);
-    // 有日语语音，或语音列表还没加载（iOS）：先试系统语音，1.5 秒没开口就换在线发音
     const u = new SpeechSynthesisUtterance(text);
     u.lang = 'ja-JP'; u.rate = 0.9;
     if (jaVoice) u.voice = jaVoice;
@@ -119,10 +123,10 @@
     setTimeout(() => { if (token === speakToken && !started && !speechSynthesis.speaking) { speechSynthesis.cancel(); playOnline(text, btn, token); } }, 1500);
   }
 
-  // ---------------------------------------------------------------- feedback（音效 + 震动 + 动效）
+  // ================================================================ 音效 / 震动 / 动效
   const AC = window.AudioContext || window.webkitAudioContext;
   let ac = null;
-  function tone(notes, { type = 'sine', gain = 0.12, gap = 0.09, dur = 0.16 } = {}) {
+  function tone(notes, { type = 'square', gain = 0.05, gap = 0.08, dur = 0.12 } = {}) {
     if (!settings.sfx || !AC) return;
     try {
       ac = ac || new AC();
@@ -132,57 +136,98 @@
         const o = ac.createOscillator(), g = ac.createGain();
         o.type = type; o.frequency.value = f;
         const t = t0 + i * gap;
-        g.gain.setValueAtTime(0, t);
-        g.gain.linearRampToValueAtTime(gain, t + 0.012);
+        g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(gain, t + 0.008);
         g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-        o.connect(g).connect(ac.destination);
-        o.start(t); o.stop(t + dur + 0.02);
+        o.connect(g).connect(ac.destination); o.start(t); o.stop(t + dur + 0.02);
       });
     } catch {}
   }
-  const buzz = p => { if (settings.haptics && navigator.vibrate) navigator.vibrate(p); };
+  const buzz = p => { if (settings.haptics && navigator.vibrate && (!navigator.userActivation || navigator.userActivation.hasBeenActive)) navigator.vibrate(p); };
   const fx = {
-    tap() { tone([1400], { type: 'triangle', gain: 0.035, dur: 0.04 }); buzz(8); },
-    correct() { tone([880, 1318.5], { gain: 0.11, gap: 0.08, dur: 0.22 }); buzz(18); },
-    combo() { tone([880, 1108.7, 1318.5, 1760], { gain: 0.09, gap: 0.06, dur: 0.2 }); buzz([12, 40, 12]); },
-    wrong() { tone([220, 185], { type: 'triangle', gain: 0.13, gap: 0.11, dur: 0.2 }); buzz([40, 50, 40]); },
-    finish() { tone([523.3, 659.3, 784, 1046.5], { gain: 0.1, gap: 0.1, dur: 0.35 }); buzz([20, 60, 20]); },
+    tap() { tone([1200], { gain: 0.025, dur: 0.03 }); buzz(8); },
+    correct() { tone([988, 1319], { gain: 0.05, gap: 0.07, dur: 0.14 }); buzz(18); },
+    combo() { tone([784, 988, 1175, 1568], { gain: 0.045, gap: 0.06, dur: 0.12 }); buzz([12, 40, 12]); },
+    wrong() { tone([196, 147], { type: 'triangle', gain: 0.12, gap: 0.1, dur: 0.18 }); buzz([40, 50, 40]); },
+    finish() { tone([523, 659, 784, 1047], { gain: 0.045, gap: 0.09, dur: 0.22 }); buzz([20, 60, 20]); },
+    meow() { tone([880, 1175, 988], { type: 'triangle', gain: 0.09, gap: 0.07, dur: 0.12 }); },
+    purr() { tone([110, 98, 110, 98], { type: 'sawtooth', gain: 0.025, gap: 0.09, dur: 0.1 }); buzz([10, 30, 10, 30, 10]); },
+    win() { tone([659, 784, 1047, 1319, 1568], { gain: 0.05, gap: 0.08, dur: 0.18 }); buzz([20, 40, 20, 40, 60]); },
+    fail() { tone([392, 330, 262], { type: 'triangle', gain: 0.1, gap: 0.12, dur: 0.16 }); },
   };
-
-  // 按下时的水波纹
-  const PRESSABLE = '.opt, .mode-btn, .deck-card, .btn, .next-btn, .icon-btn, .seg button, .set-row';
   document.addEventListener('pointerdown', e => {
-    const el = e.target.closest(PRESSABLE);
-    if (!el || el.disabled) return;
-    const r = el.getBoundingClientRect();
-    const size = Math.max(r.width, r.height) * 2.2;
-    const rp = document.createElement('span');
-    rp.className = 'ripple';
-    rp.style.cssText = `width:${size}px;height:${size}px;left:${e.clientX - r.left - size / 2}px;top:${e.clientY - r.top - size / 2}px`;
-    el.appendChild(rp);
-    setTimeout(() => rp.remove(), 650);
-    if (!el.classList.contains('opt')) fx.tap();
+    const el = e.target.closest('.pbtn, .icon-btn, .seg button');
+    if (el && !el.disabled && !el.classList.contains('opt')) fx.tap();
   }, { passive: true });
 
-  // 答对时从选项里迸出的小彩点
-  function burst(el) {
+  function burst(el, colors = ['#4f9a3e', '#e0a92a', '#4f86c6', '#e8853d']) {
     const r = el.getBoundingClientRect();
-    const colors = ['var(--matcha)', 'var(--gold)', 'var(--ai)', 'var(--shu)'];
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < 12; i++) {
       const d = document.createElement('i');
       d.className = 'spark';
-      const a = Math.random() * Math.PI * 2, dist = 40 + Math.random() * 60;
-      d.style.cssText = `left:${r.left + 26}px;top:${r.top + r.height / 2}px;background:${colors[i % 4]};--dx:${Math.cos(a) * dist}px;--dy:${Math.sin(a) * dist - 20}px`;
+      const a = Math.random() * Math.PI * 2, dist = 30 + Math.random() * 50;
+      d.style.cssText = `left:${r.left + r.width / 2}px;top:${r.top + r.height / 2}px;background:${colors[i % colors.length]};--dx:${Math.round(Math.cos(a) * dist / 3) * 3}px;--dy:${Math.round((Math.sin(a) * dist - 20) / 3) * 3}px`;
       document.body.appendChild(d);
-      setTimeout(() => d.remove(), 700);
+      setTimeout(() => d.remove(), 650);
     }
   }
+  function floatUp(x, y, html) {
+    const d = document.createElement('div');
+    d.className = 'float-up';
+    d.innerHTML = html;
+    d.style.left = x + 'px'; d.style.top = y + 'px';
+    document.body.appendChild(d);
+    setTimeout(() => d.remove(), 950);
+  }
 
-  // ---------------------------------------------------------------- data
+  // ================================================================ 道具 & 猫
+  const ITEMS = {
+    stick: { name: '猫条', chance: 0.35, aff: 3 },
+    snack: { name: '零食', chance: 0.55, aff: 5 },
+    dry:   { name: '冻干', chance: 0.85, aff: 10 },
+  };
+  const AFF_LEVELS = [0, 10, 30, 60, 100];
+  const affLevel = a => AFF_LEVELS.filter(t => a >= t).length; // 1..5
+  const heartsHTML = (a, n = 5) => `<div class="hearts">${Array.from({ length: n }, (_, i) => Room.icon(i < affLevel(a) ? 'heart' : 'heartEmpty', 1)).join('')}</div>`;
+  const LINES = ['にゃ〜（喵～）', 'ゴロゴロ…（呼噜呼噜）', 'すりすり（蹭蹭你）', 'もっと！（还要！）', 'ありがとにゃ（谢谢喵）', 'がんばって！（加油！）', 'ふわぁ…（打哈欠）'];
+  const owned = id => !!pet.cats[id];
+  const ownedIds = () => PC.LIST.filter(c => owned(c.id)).map(c => c.id);
+  function catDisplayName(c) { return pet.seen[c.id] ? c.name : '？？？'; }
+  function gainItems(obj) {
+    for (const k in obj) pet.items[k] = (pet.items[k] || 0) + obj[k];
+    savePet();
+  }
+  function itemsHTML() {
+    return `<div class="items">${Object.keys(ITEMS).map(k => `<span class="item-chip pbox" title="${ITEMS[k].name}">${Room.icon(k, 2)}<span data-item="${k}">${pet.items[k] || 0}</span></span>`).join('')}</div>`;
+  }
+  function refreshItems() { document.querySelectorAll('[data-item]').forEach(el => { el.textContent = pet.items[el.dataset.item] || 0; }); }
+
+  function tameChance(catId, itemKey) {
+    const c = PC.byId[catId];
+    let p = ITEMS[itemKey].chance * PC.RARITY[c.rarity].mult;
+    if (owned(catId)) p += 0.1;
+    return Math.min(0.95, p);
+  }
+  // 抽一只来访的猫：普通 78%、稀有 19%、隐藏 3%（星空猫只在夜里出现）
+  function rollVisitor() {
+    const r = Math.random();
+    const tier = r < 0.03 ? 'hidden' : r < 0.22 ? 'rare' : 'common';
+    let pool = PC.LIST.filter(c => c.rarity === tier && (c.id !== 'hoshi' || isNight()));
+    if (!pool.length) pool = PC.LIST.filter(c => c.rarity === 'rare');
+    return pick(pool).id;
+  }
+  function addCat(id) {
+    const isNew = !owned(id);
+    if (isNew) pet.cats[id] = { n: 1, aff: 0, at: Date.now() };
+    else { pet.cats[id].n++; pet.cats[id].aff += 10; }
+    pet.seen[id] = true;
+    savePet();
+    return isNew;
+  }
+
+  // ================================================================ 题库数据
   let catalog = { general: [], special: [] };
   const deckById = {};
   let allVocab = [];
-
   async function loadData() {
     const res = await fetch('decks/index.json', { cache: 'no-cache' });
     if (!res.ok) throw new Error('无法读取 decks/index.json');
@@ -194,8 +239,7 @@
           const r = await fetch(f, { cache: 'no-cache' });
           if (!r.ok) throw new Error(r.status);
           const d = await r.json();
-          d.group = group; d.file = f;
-          d.id = d.id || f.replace(/^.*\/|\.json$/g, '');
+          d.group = group; d.file = f; d.id = d.id || f.replace(/^.*\/|\.json$/g, '');
           return d;
         } catch (e) { console.warn('题库加载失败', f, e); return null; }
       }));
@@ -204,14 +248,13 @@
     }
     allVocab = Object.values(deckById).flatMap(d => d.vocab || []);
   }
+  const allDecks = () => [...catalog.general, ...catalog.special];
 
   const VOCAB_MODES = {
-    jp2zh: '看词选义',
-    zh2jp: '看义选词',
-    reading: '选读音',
+    jp2zh: { kind: '看词选义', prompt: '选择正确的中文意思' },
+    zh2jp: { kind: '看义选词', prompt: '选择对应的日语' },
+    reading: { kind: '选读音', prompt: '这个词怎么读？' },
   };
-
-  // 一个题库里所有"题目单元"：每个单词按模式拆成多题，加上自由选择题
   function deckUnits(deck) {
     if (deck._units) return deck._units;
     const units = [];
@@ -220,18 +263,16 @@
       for (const mode of modes) {
         if (!VOCAB_MODES[mode]) continue;
         if (mode === 'reading' && (!KANJI.test(plain(item.jp)) || !(item.kana || item.jp.includes('{')))) continue;
-        units.push({ key: `${deck.id}:v:${plain(item.jp)}:${mode}`, type: 'vocab', mode, item });
+        units.push({ key: `${deck.id}:v:${plain(item.jp)}:${mode}`, type: 'vocab', mode, item, deck });
       }
     }
-    (deck.questions || []).forEach(q => {
-      units.push({ key: `${deck.id}:q:${q.id || hash(q.q + '|' + (q.options || []).join('|'))}`, type: 'mcq', q });
-    });
+    (deck.questions || []).forEach(q => units.push({ key: `${deck.id}:q:${q.id || hash(q.q + '|' + (q.options || []).join('|'))}`, type: 'mcq', q, deck }));
     return (deck._units = units);
   }
+  const itemKana = item => item.kana || reading(item.jp);
 
-  function itemKana(item) { return item.kana || reading(item.jp); }
-
-  function buildQuestion(deck, unit) {
+  function buildQuestion(unit) {
+    const deck = unit.deck;
     if (unit.type === 'mcq') {
       const q = unit.q;
       const opts = q.options.map((o, i) => ({ html: rich(o, { blank: false }), plain: plain(o), ok: typeof q.answer === 'number' ? i === q.answer : o === q.answer }));
@@ -240,39 +281,32 @@
       const isJa = HAS_KANA.test(q.q);
       return {
         unit, kind: q.kind || (isJa ? '语法 · 选择' : '选择题'),
-        stemHtml: rich(q.q), stemClass: plain(q.q).length <= 8 ? 'mid' : 'text',
-        prompt: q.prompt || '',
+        stemHtml: rich(q.q), stemClass: plain(q.q).length <= 8 ? 'mid' : 'text', prompt: q.prompt || '',
         options: ordered.map(o => ({ html: o.html, ok: o.ok, jp: HAS_KANA.test(o.plain) })),
-        answerHtml: ans ? ans.html : '',
-        explainHtml: q.explain ? rich(q.explain, { blank: false }) : '',
-        speakText: isJa && ans ? plain(q.q).replace(/_{2,}|＿{2,}/g, ans.plain) : '',
-        speakBefore: false,
+        answerHtml: ans ? ans.html : '', explainHtml: q.explain ? rich(q.explain, { blank: false }) : '',
+        speakText: isJa && ans ? plain(q.q).replace(/_{2,}|＿{2,}/g, ans.plain) : '', speakBefore: false,
       };
     }
     const { item, mode } = unit;
+    const names = Object.assign({}, VOCAB_MODES[mode], deck.modeNames && deck.modeNames[mode]);
     const pool = (deck.vocab && deck.vocab.length >= 4) ? deck.vocab : allVocab;
     const pj = plain(item.jp);
-    const cands = shuffle(pool.filter(x => plain(x.jp) !== pj && x.zh !== item.zh && (mode !== 'reading' || itemKana(x) !== itemKana(item))));
-    const distract = cands.slice(0, 3);
+    const distract = shuffle(pool.filter(x => plain(x.jp) !== pj && x.zh !== item.zh && (mode !== 'reading' || itemKana(x) !== itemKana(item)))).slice(0, 3);
     const all = shuffle([item, ...distract]);
     const wordHtml = autoRuby(item.jp, item.kana);
     const base = {
-      unit, kind: VOCAB_MODES[mode],
+      unit, kind: names.kind, prompt: names.prompt,
       answerHtml: `<span class="jp">${wordHtml}</span>　${esc(item.zh)}`,
       explainHtml: item.note ? rich(item.note, { blank: false }) : '',
       speakText: itemKana(item) || pj,
     };
-    if (mode === 'jp2zh') return { ...base, stemHtml: wordHtml, stemClass: 'big jp', prompt: '选择正确的中文意思', speakBefore: true,
-      options: all.map(x => ({ html: esc(x.zh), ok: x === item })) };
-    if (mode === 'zh2jp') return { ...base, stemHtml: esc(item.zh), stemClass: 'mid', prompt: '选择对应的日语', speakBefore: false,
-      options: all.map(x => ({ html: autoRuby(x.jp, x.kana), ok: x === item, jp: true })) };
-    return { ...base, stemHtml: wordHtml, stemClass: 'big jp rt-hold', prompt: '这个词怎么读？', speakBefore: false,
-      options: all.map(x => ({ html: esc(itemKana(x)), ok: x === item, jp: true })) };
+    if (mode === 'jp2zh') return { ...base, stemHtml: wordHtml, stemClass: 'big jp', speakBefore: true, options: all.map(x => ({ html: esc(x.zh), ok: x === item })) };
+    if (mode === 'zh2jp') return { ...base, stemHtml: esc(item.zh), stemClass: 'mid', speakBefore: false, options: all.map(x => ({ html: autoRuby(x.jp, x.kana), ok: x === item, jp: true })) };
+    return { ...base, stemHtml: wordHtml, stemClass: 'big jp rt-hold', speakBefore: false, options: all.map(x => ({ html: esc(itemKana(x)), ok: x === item, jp: true })) };
   }
 
-  // ---------------------------------------------------------------- progress
-  function deckStats(deck, now = Date.now()) {
-    const units = deckUnits(deck);
+  // ================================================================ 进度
+  function unitsStats(units, now = Date.now()) {
     let mastered = 0, due = 0, wrong = 0, fresh = 0;
     for (const u of units) {
       const p = progress[u.key];
@@ -283,200 +317,296 @@
     }
     return { total: units.length, mastered, due, wrong, fresh };
   }
+  const deckStats = d => unitsStats(deckUnits(d));
+  const allUnits = () => allDecks().flatMap(deckUnits);
 
   function record(key, ok) {
     const now = Date.now();
     const p = progress[key] || { b: 0, d: now, c: 0, w: 0 };
-    if (ok) { p.c++; p.b = Math.min(p.b + 1, INTERVALS.length - 1); p.d = now + INTERVALS[p.b]; }
+    if (ok) { p.c++; p.b = Math.min(p.b + 1, INTERVALS.length - 1); p.d = now + INTERVALS[p.b]; stats.correct++; }
     else { p.w++; p.b = 0; p.d = now; }
-    p.t = now;
-    progress[key] = p;
-    const tk = todayKey();
-    days[tk] = (days[tk] || 0) + 1;
+    p.t = now; progress[key] = p;
+    stats.answered++;
+    const tk = todayKey(); days[tk] = (days[tk] || 0) + 1;
     saveProgress();
   }
-
   function streak() {
     let n = 0; const d = new Date();
-    if (!days[todayKey(d)]) d.setDate(d.getDate() - 1); // 今天还没练也不断签
+    if (!days[todayKey(d)]) d.setDate(d.getDate() - 1);
     while (days[todayKey(d)]) { n++; d.setDate(d.getDate() - 1); }
     return n;
   }
 
-  // ---------------------------------------------------------------- session
+  // ================================================================ 练习回合
   let session = null;
-
-  // 同一个单词在一轮里尽量只出一种题型，避免前一题泄露后一题的答案
   function spreadItems(units, n) {
     const seen = new Set(), first = [], later = [];
-    for (const u of units) {
-      const k = u.type === 'vocab' ? plain(u.item.jp) : u.key;
-      (seen.has(k) ? later : first).push(u); seen.add(k);
-    }
+    for (const u of units) { const k = u.type === 'vocab' ? u.deck.id + plain(u.item.jp) : u.key; (seen.has(k) ? later : first).push(u); seen.add(k); }
     return first.concat(later).slice(0, n);
   }
-
-  function startSession(deckId, mode) {
-    const deck = deckById[deckId];
-    const units = deckUnits(deck);
-    const now = Date.now();
-    const N = settings.roundSize;
-    let pick;
-    if (mode === 'wrong') {
-      pick = shuffle(units.filter(u => { const p = progress[u.key]; return p && p.w > 0 && p.b < 3; })).slice(0, N);
-    } else if (mode === 'random') {
-      pick = shuffle(spreadItems(shuffle(units), N));
-    } else { // smart：先复习到期/做错的，再补新题，最后是还没到期的
+  function startSession(scope, mode) {
+    const units = scope === '__mix' ? allUnits() : deckUnits(deckById[scope]);
+    const now = Date.now(), N = settings.roundSize;
+    let chosen;
+    if (mode === 'wrong') chosen = shuffle(units.filter(u => { const p = progress[u.key]; return p && p.w > 0 && p.b < 3; })).slice(0, N);
+    else if (mode === 'random') chosen = shuffle(spreadItems(shuffle(units), N));
+    else {
       const due = units.filter(u => { const p = progress[u.key]; return p && (p.b === 0 || p.d <= now); })
         .sort((a, b) => progress[a.key].b - progress[b.key].b || progress[a.key].d - progress[b.key].d);
       const fresh = shuffle(units.filter(u => !progress[u.key]));
-      const rest = units.filter(u => { const p = progress[u.key]; return p && p.b > 0 && p.d > now; })
-        .sort((a, b) => progress[a.key].d - progress[b.key].d);
-      pick = shuffle(spreadItems([...due, ...fresh, ...rest], N));
+      const rest = units.filter(u => { const p = progress[u.key]; return p && p.b > 0 && p.d > now; }).sort((a, b) => progress[a.key].d - progress[b.key].d);
+      chosen = shuffle(spreadItems([...due, ...fresh, ...rest], N));
     }
-    if (!pick.length) { toast('这里暂时没有题目'); return; }
+    if (!chosen.length) { toast('这里暂时没有题目'); return; }
     session = {
-      deckId, mode,
-      queue: pick.map(u => ({ unit: u, retry: false })),
-      pos: 0, firstTotal: pick.length, correct: 0, wrongs: [], seenWrong: new Set(),
-      current: null, answered: false,
+      scope, mode, queue: chosen.map(u => ({ unit: u, retry: false })), results: [],
+      pos: 0, firstTotal: chosen.length, correct: 0, wrongs: [], seenWrong: new Set(),
+      combo: 0, bestCombo: 0, current: null, answered: false,
+      loot: { stick: 0, snack: 0, dry: 0 }, visitor: null, sinceVisitor: 0, met: [], tamed: [],
     };
     location.hash = '#/quiz';
   }
 
-  // ---------------------------------------------------------------- views
+  // ================================================================ 图标
   const ICON = {
-    back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
-    gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
-    close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>',
-    sound: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>',
+    back: '<svg viewBox="0 0 8 8" shape-rendering="crispEdges"><path d="M5 1h1v1H5zM4 2h1v1H4zM3 3h1v2H3zM4 5h1v1H4zM5 6h1v1H5z" fill="currentColor"/></svg>',
+    close: '<svg viewBox="0 0 8 8" shape-rendering="crispEdges"><path d="M1 1h1v1H1zM2 2h1v1H2zM3 3h2v2H3zM5 2h1v1H5zM6 1h1v1H6zM2 5h1v1H2zM1 6h1v1H1zM5 5h1v1H5zM6 6h1v1H6z" fill="currentColor"/></svg>',
+    gear: '<svg viewBox="0 0 9 9" shape-rendering="crispEdges"><path d="M4 0h1v1h1v1h1V1h1v1H7v1h1v1h1v1H8v1H7v1h1v1H7V7H6v1H5v1H4V8H3v1H2V8H1V7h1V6H1V5H0V4h1V3h1V2H1V1h1v1h1V1h1zM4 3v1H3v1h1v1h1V5h1V4H5V3z" fill="currentColor"/></svg>',
+    sound: '<svg viewBox="0 0 9 8" shape-rendering="crispEdges"><path d="M4 0h1v8H4V7H3V6H1V2h2V1h1zM6 2h1v1H6zM6 5h1v1H6zM7 3h1v2H7z" fill="currentColor"/></svg>',
   };
-  const ACCENTS = { ai: ['--ai', '--ai-soft'], shu: ['--shu', '--shu-soft'], matcha: ['--matcha', '--matcha-soft'], gold: ['--gold', '--shu-soft'] };
+  const ACCENTS = { ai: ['--blue', '--blue-soft'], shu: ['--red', '--red-soft'], matcha: ['--green', '--green-soft'], gold: ['--gold', '--gold-soft'] };
   const accentStyle = d => { const a = ACCENTS[d.color] || (d.group === 'special' ? ACCENTS.shu : ACCENTS.ai); return `--accent:var(${a[0]});--accent-soft:var(${a[1]})`; };
+  const catSVG = (id, view, opts = {}) => PC.svg(id, view, opts).replace(/ width="\d+" height="\d+"/, '');
 
-  function deckCard(d) {
-    const s = deckStats(d);
-    const pct = s.total ? Math.round(s.mastered / s.total * 100) : 0;
-    const dueTxt = s.due ? `${s.due} 待复习` : (s.fresh ? `${s.fresh} 新题` : '已完成');
-    return `<button class="deck-card ${d.group === 'special' ? 'exam' : ''}" style="${accentStyle(d)}" data-go="#/deck/${encodeURIComponent(d.id)}">
-      <div class="badge">${esc(d.icon || '📘')}</div>
-      <div class="meta">
-        <div class="name">${esc(d.title)}</div>
-        <div class="desc">${s.total} 题 · 掌握 ${pct}%${d.description ? ' · ' + esc(d.description) : ''}</div>
-        <div class="bar"><i style="width:${pct}%"></i></div>
-      </div>
-      <span class="due ${s.due ? '' : 'ok'}">${dueTxt}</span>
-    </button>`;
+  // ================================================================ 首页（小屋）
+  let homeLayout = null; // 一次访问内固定猫的位置
+  function layoutRoom() {
+    const ids = shuffle(ownedIds());
+    const spots = shuffle(Room.SPOTS);
+    const nWalk = ids.length >= 2 ? Math.min(2, Math.floor(ids.length / 3) + 1) : 0;
+    const walking = ids.slice(0, nWalk);
+    const lying = ids.slice(nWalk, nWalk + spots.length).map((id, i) => ({ id, spot: spots[i], sleep: Math.random() < 0.4 }));
+    return { key: ownedIds().join(','), lying, walking };
+  }
+  function roomHTML() {
+    if (!homeLayout || homeLayout.key !== ownedIds().join(',')) homeLayout = layoutRoom();
+    const V = PC.VIEWS;
+    const pct = (v, total) => (v / total * 100).toFixed(2) + '%';
+    const lie = homeLayout.lying.map(({ id, spot, sleep }) =>
+      `<div class="cat lie" data-cat="${id}" style="left:${pct(spot.x - V.lie.w / 2, Room.W)};top:${pct(spot.y - V.lie.h, Room.H)};width:${pct(V.lie.w, Room.W)}">${catSVG(id, 'lie', { mood: sleep ? 'sleep' : 'normal' })}
+        ${sleep ? `<span class="zzz" style="left:15%;top:-10%">z</span>` : ''}</div>`).join('');
+    const walk = homeLayout.walking.map((id, i) =>
+      `<div class="cat walker" data-cat="${id}" style="top:${pct(70 - V.walk.h - i * 3, Room.H)};width:${pct(V.walk.w, Room.W)};animation-delay:${-i * 11}s">
+        <div class="flip" style="animation-delay:${-i * 11}s"><div class="f0">${catSVG(id, 'walk')}</div><div class="f1">${catSVG(id, 'walk', { frame: 1 })}</div></div></div>`).join('');
+    const empty = !ownedIds().length ? '<div class="room-hint">答题时会有猫咪来访，用猫条把它们带回家吧</div>' : '';
+    return `<div class="room pbox" id="room">${Room.room(isNight())}${lie}${walk}${empty}</div>`;
   }
 
   function viewHome() {
-    const now = new Date();
-    const wd = '日月火水木金土'[now.getDay()];
-    const all = [...catalog.general, ...catalog.special];
+    const all = allDecks();
     const due = all.reduce((n, d) => n + deckStats(d).due, 0);
+    const giftReady = pet.giftDay !== todayKey();
+    const owners = ownedIds().length;
+    const needBackup = Object.keys(progress).length > 30 && Date.now() - (LS.get('kb.backupAt', 0)) > 7 * DAY;
     $app.innerHTML = `
-      <div class="topbar"><div class="title"></div><button class="icon-btn" data-go="#/settings" aria-label="设置">${ICON.gear}</button></div>
-      <div class="hero">
-        <div>
-          <h1>刷题本<span class="seal">学</span></h1>
-          <div class="date">${now.getMonth() + 1}月${now.getDate()}日（${wd}）· 今日も一歩ずつ</div>
-        </div>
+      <div class="topbar">
+        <div class="logo"><span class="name">刷题本</span></div>
+        ${itemsHTML()}
+        <button class="icon-btn pbox pbtn" data-go="#/settings" aria-label="设置">${ICON.gear}</button>
       </div>
-      <div class="stats-strip">
+      ${roomHTML()}
+      ${giftReady ? `<button class="gift-btn pbox pbtn" data-gift>${Room.icon('gift', 3)}<span><b>每日礼物</b><small>今天的猫条和零食到了，点我领取</small></span></button>` : ''}
+      <div class="stats-strip pbox">
         <div><b>${days[todayKey()] || 0}</b><span>今日答题</span></div>
         <div class="hot"><b>${streak()}</b><span>连续天数</span></div>
         <div><b>${due}</b><span>待复习</span></div>
       </div>
-      <div class="section-h"><h2>通用题库</h2><small>长期积累</small></div>
-      <div class="deck-list">${catalog.general.map(deckCard).join('') || '<div class="empty">还没有通用题库</div>'}</div>
-      <div class="section-h"><h2>专项训练</h2><small>考试 / 主题突击</small></div>
-      <div class="deck-list">${catalog.special.map(deckCard).join('') || '<div class="empty">还没有专项题库<br>在 decks/special/ 新建一个吧</div>'}</div>
-      <div class="footer-note">题库共 ${all.reduce((n, d) => n + deckStats(d).total, 0)} 题 · 进度保存在本机</div>`;
+      <button class="big-btn pbox pbtn" data-open-sheet>开始学习 <span class="arrow">▶</span></button>
+      <div class="home-actions">
+        <button class="pbox pbtn" data-mix><b>${due}</b>今日复习</button>
+        <button class="pbox pbtn" data-go="#/cats"><b>${owners}/${PC.LIST.length}</b>猫咪图鉴</button>
+        <button class="pbox pbtn" data-go="#/kana"><b class="jp">あ</b>五十音图</button>
+      </div>
+      ${needBackup ? `<div class="notice">很久没备份进度了，<a data-go="#/settings">去设置里导出一份</a></div>` : ''}
+      <div class="footer-note">点一下小猫可以摸摸它 · 题库共 ${all.reduce((n, d) => n + deckStats(d).total, 0)} 题</div>`;
+    bindRoom();
+    $app.querySelector('[data-open-sheet]').onclick = openSheet;
+    $app.querySelector('[data-mix]').onclick = () => startSession('__mix', 'smart');
+    const g = $app.querySelector('[data-gift]');
+    if (g) g.onclick = () => claimGift(g);
   }
 
-  function ring(pct) {
-    const r = 64, c = 2 * Math.PI * r;
-    return `<svg width="150" height="150" viewBox="0 0 150 150">
-      <circle cx="75" cy="75" r="${r}" fill="none" stroke="var(--bg-deep)" stroke-width="10"/>
-      <circle cx="75" cy="75" r="${r}" fill="none" stroke="var(--accent)" stroke-width="10" stroke-linecap="round"
-        stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - pct / 100)}" style="transition:stroke-dashoffset .8s ease"/>
-    </svg>`;
+  function claimGift(btn) {
+    const s = streak();
+    const gift = { stick: 3, snack: 2, dry: s >= 3 ? 2 : 1 };
+    pet.giftDay = todayKey();
+    gainItems(gift);
+    fx.win();
+    burst(btn, ['#e2574c', '#f6c945', '#ef7f98', '#4f86c6']);
+    toast(`领取了 猫条×${gift.stick} 零食×${gift.snack} 冻干×${gift.dry}${s >= 3 ? '（连续学习奖励）' : ''}`);
+    setTimeout(viewHome, 500);
   }
 
+  function bindRoom() {
+    const roomEl = document.getElementById('room');
+    if (!roomEl) return;
+    roomEl.querySelectorAll('.cat').forEach(el => el.onclick = e => petCat(el, e));
+  }
+  function petCat(el, e) {
+    const id = el.dataset.cat, c = PC.byId[id];
+    const tk = todayKey();
+    const rec = pet.pets[id] && pet.pets[id].d === tk ? pet.pets[id] : (pet.pets[id] = { d: tk, n: 0 });
+    let gained = false;
+    if (rec.n < 5) { rec.n++; pet.cats[id].aff++; gained = true; savePet(); }
+    fx.purr();
+    // 换成开心的表情
+    const lie = el.classList.contains('lie');
+    if (lie) {
+      const old = el.innerHTML;
+      el.innerHTML = catSVG(id, 'lie', { mood: 'happy' });
+      setTimeout(() => { if (el.isConnected) el.innerHTML = old; }, 1600);
+    } else {
+      el.classList.add('paused');
+      setTimeout(() => el.classList.remove('paused'), 1600);
+    }
+    el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop');
+    const roomEl = document.getElementById('room');
+    const rr = roomEl.getBoundingClientRect(), cr = el.getBoundingClientRect();
+    const b = document.createElement('div');
+    b.className = 'bubble pbox';
+    b.textContent = `${c.name}：${pick(LINES)}`;
+    b.style.left = (cr.left - rr.left + cr.width / 2) + 'px';
+    b.style.top = (cr.top - rr.top) + 'px';
+    roomEl.appendChild(b);
+    setTimeout(() => b.remove(), 1700);
+    floatUp(e.clientX - 8, e.clientY - 20, Room.icon('heart', 2) + (gained ? '+1' : ''));
+    if (!gained && rec.n === 5) { rec.n++; toast(`今天已经摸了 ${c.name} 很多次啦`); }
+  }
+
+  // ================================================================ 题库抽屉
+  function deckCard(d) {
+    const s = deckStats(d);
+    const pct = s.total ? Math.round(s.mastered / s.total * 100) : 0;
+    const dueTxt = s.due ? `${s.due} 待复习` : (s.fresh ? `${s.fresh} 新题` : '完成');
+    return `<button class="deck-card pbox pbtn" style="${accentStyle(d)}" data-deck="${esc(d.id)}">
+      <div class="badge">${esc(d.icon || '本')}</div>
+      <div class="meta"><div class="name">${esc(d.title)}</div>
+        <div class="desc">${s.total} 题 · 掌握 ${pct}%${d.description ? ' · ' + esc(d.description) : ''}</div>
+        <div class="pbar"><i style="width:${pct}%"></i></div></div>
+      <span class="due ${s.due ? '' : 'ok'}">${dueTxt}</span></button>`;
+  }
+  function openSheet() {
+    closeSheet();
+    const fav = owned(pet.fav) ? pet.fav : (ownedIds()[0] || 'nico');
+    const all = allDecks();
+    const due = all.reduce((n, d) => n + deckStats(d).due, 0);
+    const wrap = document.createElement('div');
+    wrap.className = 'sheet-wrap';
+    wrap.innerHTML = `<div class="sheet-inner">
+      <div class="peek">${catSVG(fav, 'front')}<div class="blink">${catSVG(fav, 'front', { mood: 'sleep' })}</div></div>
+      <div class="sheet pbox">
+        <h3>今天学点什么？</h3>
+        <div class="deck-list">
+          <button class="deck-card pbox pbtn mix-card" data-mix><div class="badge">混</div>
+            <div class="meta"><div class="name">今日复习 · 混合练习</div><div class="desc">从所有题库抽题，先复习到期的</div></div>
+            <span class="due ${due ? '' : 'ok'}">${due ? due + ' 待复习' : '随机'}</span></button>
+        </div>
+        <h3>通用题库</h3>
+        <div class="deck-list">${catalog.general.map(deckCard).join('') || '<div class="empty">还没有通用题库</div>'}</div>
+        <h3>专项训练</h3>
+        <div class="deck-list">${catalog.special.map(deckCard).join('') || '<div class="empty">还没有专项题库</div>'}</div>
+      </div></div>`;
+    document.body.appendChild(wrap);
+    wrap.addEventListener('click', e => {
+      if (e.target === wrap) return closeSheet();
+      const dk = e.target.closest('[data-deck]');
+      if (dk) { closeSheet(); location.hash = '#/deck/' + encodeURIComponent(dk.dataset.deck); }
+      if (e.target.closest('[data-mix]')) { closeSheet(); startSession('__mix', 'smart'); }
+    });
+  }
+  function closeSheet() { document.querySelectorAll('.sheet-wrap').forEach(el => el.remove()); }
+
+  // ================================================================ 题库页
+  function segBar(pct, n = 20) { const on = Math.round(pct / 100 * n); return `<div class="seg-bar">${Array.from({ length: n }, (_, i) => `<i class="${i < on ? 'on' : ''}"></i>`).join('')}</div>`; }
   function viewDeck(id) {
     const d = deckById[id];
     if (!d) { location.hash = '#/'; return; }
     const s = deckStats(d);
     const pct = s.total ? Math.round(s.mastered / s.total * 100) : 0;
-    const smartN = Math.min(settings.roundSize, s.total);
+    const n = Math.min(settings.roundSize, s.total);
     $app.innerHTML = `
-      <div class="topbar"><button class="icon-btn" data-go="#/" aria-label="返回">${ICON.back}</button><div class="title"></div></div>
+      <div class="topbar"><button class="icon-btn pbox pbtn" data-go="#/" aria-label="返回">${ICON.back}</button><div class="title"></div>${itemsHTML()}</div>
       <div style="${accentStyle(d)}">
         <div class="deck-head">
-          <div class="badge">${esc(d.icon || '📘')}</div>
+          <div class="badge pbox">${esc(d.icon || '本')}</div>
           <span class="tag ${d.group === 'special' ? 'exam' : ''}">${d.group === 'special' ? '专项训练' : '通用题库'}</span>
-          <h1>${esc(d.title)}</h1>
-          ${d.description ? `<p>${esc(d.description)}</p>` : ''}
+          <h1>${esc(d.title)}</h1>${d.description ? `<p>${esc(d.description)}</p>` : ''}
         </div>
-        <div class="ring-wrap"><div class="ring">${ring(pct)}<div class="center"><b>${pct}%</b><span>已掌握</span></div></div></div>
+        <div class="master pbox"><div class="row"><span>掌握程度</span><b>${pct}%</b></div>${segBar(pct)}</div>
         <div class="mini-stats">
-          <div><b>${s.total}</b><span>总题数</span></div>
-          <div><b>${s.fresh}</b><span>未学</span></div>
-          <div><b>${s.due}</b><span>待复习</span></div>
-          <div><b>${s.wrong}</b><span>错题</span></div>
+          <div class="pbox"><b>${s.total}</b><span>总题数</span></div><div class="pbox"><b>${s.fresh}</b><span>未学</span></div>
+          <div class="pbox"><b>${s.due}</b><span>待复习</span></div><div class="pbox"><b>${s.wrong}</b><span>错题</span></div>
         </div>
         <div class="modes">
-          <button class="mode-btn primary" data-start="smart">
-            <span class="ic">✦</span><span class="grow"><div class="t">智能练习</div><div class="s">先复习到期和做错的，再学新题</div></span><span class="n">${smartN} 题</span>
-          </button>
-          <button class="mode-btn" data-start="random">
-            <span class="ic">🎲</span><span class="grow"><div class="t">随机抽题</div><div class="s">从全部题目里随机出</div></span><span class="n">${smartN} 题</span>
-          </button>
-          <button class="mode-btn" data-start="wrong" ${s.wrong ? '' : 'disabled'}>
-            <span class="ic">📕</span><span class="grow"><div class="t">错题本</div><div class="s">${s.wrong ? '专攻最近做错的题' : '暂无错题，继续保持'}</div></span><span class="n">${s.wrong} 题</span>
-          </button>
+          <button class="mode-btn pbox pbtn primary" data-start="smart"><span class="ic">★</span><span class="grow"><div class="t">智能练习</div><div class="s">先复习到期和做错的，再学新题</div></span><span class="n">${n} 题</span></button>
+          <button class="mode-btn pbox pbtn" data-start="random"><span class="ic">?</span><span class="grow"><div class="t">随机抽题</div><div class="s">从全部题目里随机出</div></span><span class="n">${n} 题</span></button>
+          <button class="mode-btn pbox pbtn" data-start="wrong" ${s.wrong ? '' : 'disabled'}><span class="ic">✕</span><span class="grow"><div class="t">错题本</div><div class="s">${s.wrong ? '专攻最近做错的题' : '暂无错题，继续保持'}</div></span><span class="n">${s.wrong} 题</span></button>
+          ${d.kanaChart ? `<button class="mode-btn pbox pbtn" data-go="#/kana/${d.kanaChart}"><span class="ic jp">あ</span><span class="grow"><div class="t">五十音图</div><div class="s">查表、点一下听发音</div></span></button>` : ''}
         </div>
       </div>`;
     $app.querySelectorAll('[data-start]').forEach(b => b.onclick = () => startSession(id, b.dataset.start));
   }
 
+  // ================================================================ 答题
+  function qbarHTML() {
+    return session.queue.map((e, i) => `<i class="${i < session.pos ? (session.results[i] ? 'ok' : 'ng') : i === session.pos ? 'cur' : ''}"></i>`).join('');
+  }
+  function visitorHTML() {
+    const v = session.visitor;
+    if (!v) return '';
+    return `<div class="visitor" data-visitor>${catSVG(v.id, 'front', { mood: v.mood || 'normal' })}<span class="mark">!</span></div>`;
+  }
   function viewQuiz() {
     if (!session) { location.hash = '#/'; return; }
-    const deck = deckById[session.deckId];
     if (!session.current) {
       const entry = session.queue[session.pos];
-      session.current = { entry, q: buildQuestion(deck, entry.unit) };
-      session.answered = false;
+      session.current = { entry, q: buildQuestion(entry.unit) };
+      session.answered = false; session.shownAt = Date.now();
     }
     const { q } = session.current;
-    const total = session.queue.length;
     const hideRt = settings.furigana === 'after' && !session.answered;
     $app.innerHTML = `
       <div class="topbar">
-        <button class="icon-btn" data-quit aria-label="退出">${ICON.close}</button>
-        <div class="progress"><i style="width:${(session.pos / total) * 100}%"></i></div>
-        <div class="counter">${session.pos + 1}/${total}</div>
+        <button class="icon-btn pbox pbtn" data-quit aria-label="退出">${ICON.close}</button>
+        <div class="qbar">${qbarHTML()}</div>
+        <div class="counter">${session.pos + 1}/${session.queue.length}</div>
+        <div class="visitor-slot" id="vslot">${visitorHTML()}</div>
       </div>
       <div class="quiz ${hideRt ? 'hide-rt' : ''}">
-        <div class="qcard">
+        <div class="qcard pbox">
           <div class="kind">${esc(q.kind)}${session.current.entry.retry ? ' · 再练一次' : ''}</div>
-          ${canSpeak && q.speakText && q.speakBefore ? `<button class="icon-btn speak" data-speak aria-label="朗读">${ICON.sound}</button>` : ''}
+          ${q.speakText && q.speakBefore ? `<button class="icon-btn speak" data-speak aria-label="朗读">${ICON.sound}</button>` : ''}
           <div class="stem ${q.stemClass}">${q.stemHtml}</div>
           ${q.prompt ? `<div class="prompt">${esc(q.prompt)}</div>` : ''}
         </div>
-        <div class="options">
-          ${q.options.map((o, i) => `<button class="opt" data-i="${i}"><span class="key">${'ABCD'[i] || i + 1}</span><span class="val ${o.jp ? 'jp' : ''}">${o.html}</span></button>`).join('')}
-        </div>
-        <div id="fb"></div>
-        <div class="spacer"></div>
-        <div id="next"></div>
+        <div class="options">${q.options.map((o, i) => `<button class="opt pbox pbtn" data-i="${i}"><span class="key">${'ABCD'[i] || i + 1}</span><span class="val ${o.jp ? 'jp' : ''}">${o.html}</span></button>`).join('')}</div>
+        <div id="fb"></div><div class="spacer"></div><div id="next"></div>
       </div>`;
     $app.querySelectorAll('.opt').forEach(b => b.onclick = () => answer(+b.dataset.i));
     const sp = $app.querySelector('[data-speak]');
     if (sp) sp.onclick = () => speak(q.speakText, sp);
+    bindVisitor();
     $app.querySelector('[data-quit]').onclick = () => {
-      if (session.pos === 0 && !session.answered || confirm('退出本轮练习？已答的题会保留进度。')) { session = null; history.back(); }
+      if ((session.pos === 0 && !session.answered) || confirm('退出本轮练习？已答的题会保留进度。')) { session = null; history.back(); }
     };
+  }
+  function bindVisitor() {
+    const v = $app.querySelector('[data-visitor]');
+    if (v) v.onclick = openFeed;
+  }
+  function renderVisitor() {
+    const slot = document.getElementById('vslot');
+    if (slot) { slot.innerHTML = visitorHTML(); bindVisitor(); }
   }
 
   function answer(i) {
@@ -485,143 +615,364 @@
     const { q, entry } = session.current;
     const ok = q.options[i].ok;
     const quiz = $app.querySelector('.quiz');
-    quiz.classList.add('answered');
-    quiz.classList.remove('hide-rt');
-    $app.querySelector('.qcard').classList.add('revealed');
-    $app.querySelectorAll('.opt').forEach((b, j) => {
-      if (q.options[j].ok) b.classList.add('correct');
-      else if (j === i) b.classList.add('wrong');
-      else b.classList.add('dim');
-    });
-    // 填空题：把正确答案填进空格
-    const blank = $app.querySelector('.qcard .blank');
-    const right = q.options.find(o => o.ok);
+    quiz.classList.add('answered'); quiz.classList.remove('hide-rt');
+    const card = $app.querySelector('.qcard');
+    card.classList.add('revealed');
+    const optEls = $app.querySelectorAll('.opt');
+    optEls.forEach((b, j) => b.classList.add(q.options[j].ok ? 'correct' : j === i ? 'wrong' : 'dim'));
+    const blank = card.querySelector('.blank'), right = q.options.find(o => o.ok);
     if (blank && right) blank.innerHTML = right.html;
 
+    const dt = Math.min(Date.now() - session.shownAt, 60000);
+    stats.seconds += dt / 1000;
+    session.results[session.pos] = ok;
     if (!entry.retry) {
       record(entry.unit.key, ok);
-      if (ok) session.correct++;
+      if (ok) {
+        session.correct++;
+        gainItems({ stick: 1 }); session.loot.stick++;
+        const r = optEls[i].getBoundingClientRect();
+        floatUp(r.right - 60, r.top, Room.icon('stick', 2) + '+1');
+      }
+    } else saveProgress();
+    session.combo = ok ? session.combo + 1 : 0;
+    session.bestCombo = Math.max(session.bestCombo, session.combo);
+    if (ok && session.combo > 0 && session.combo % 5 === 0) {
+      gainItems({ snack: 1 }); session.loot.snack++;
+      setTimeout(() => toast(`连对 ${session.combo} 题！获得 零食×1`), 300);
     }
-    session.combo = ok ? (session.combo || 0) + 1 : 0;
-    session.bestCombo = Math.max(session.bestCombo || 0, session.combo);
-    const picked = $app.querySelectorAll('.opt')[i];
-    if (ok) { burst(picked); session.combo >= 3 && session.combo % 3 === 0 ? fx.combo() : fx.correct(); $app.querySelector('.qcard').classList.add('glow'); }
-    else { fx.wrong(); $app.querySelector('.qcard').classList.add('nope'); }
+    if (ok) { burst(optEls[i]); session.combo >= 3 && session.combo % 3 === 0 ? fx.combo() : fx.correct(); card.classList.add('glow'); }
+    else { fx.wrong(); card.classList.add('nope'); }
     if (!ok && !session.seenWrong.has(entry.unit.key)) {
       session.seenWrong.add(entry.unit.key);
       session.wrongs.push(q);
-      // 做错的题在本轮稍后再出现一次
-      const at = Math.min(session.queue.length, session.pos + 4);
-      session.queue.splice(at, 0, { unit: entry.unit, retry: true });
+      session.queue.splice(Math.min(session.queue.length, session.pos + 4), 0, { unit: entry.unit, retry: true });
+    }
+
+    // 来访的猫：做对时开心，做错时难过
+    if (session.visitor) {
+      session.visitor.mood = ok ? 'happy' : 'sad';
+      renderVisitor();
     }
 
     const showAnswerLine = entry.unit.type === 'vocab' || !ok;
     $app.querySelector('#fb').innerHTML = `
-      <div class="feedback">
+      <div class="feedback pbox">
         <div class="verdict ${ok ? 'ok' : 'ng'}">${ok ? '◎ 正解！' : '✕ 不对哦'}${ok && session.combo >= 3 ? `<span class="combo">连对 ×${session.combo}</span>` : ''}
-          ${canSpeak && q.speakText ? `<button class="icon-btn" data-speak2 aria-label="朗读" style="margin-left:auto;width:34px;height:34px">${ICON.sound}</button>` : ''}
-        </div>
+          ${q.speakText ? `<button class="icon-btn" data-speak2 aria-label="朗读" style="margin-left:auto;width:34px;height:34px">${ICON.sound}</button>` : ''}</div>
         ${showAnswerLine ? `<div class="answer-line">${entry.unit.type === 'vocab' ? q.answerHtml : '正确答案：' + q.answerHtml}</div>` : ''}
         ${q.explainHtml ? `<div class="explain">${q.explainHtml}</div>` : ''}
       </div>`;
     const s2 = $app.querySelector('[data-speak2]');
     if (s2) s2.onclick = () => speak(q.speakText, s2);
     if (settings.autoSpeak && q.speakText) speak(q.speakText, s2);
-    $app.querySelector('.progress i').style.width = `${((session.pos + 1) / session.queue.length) * 100}%`;
+    $app.querySelector('.qbar').innerHTML = qbarHTML().replace('class="cur"', `class="${ok ? 'ok' : 'ng'}"`);
     $app.querySelector('.counter').textContent = `${session.pos + 1}/${session.queue.length}`;
     const last = session.pos + 1 >= session.queue.length;
-    $app.querySelector('#next').innerHTML = `<button class="next-btn">${last ? '查看结果' : '下一题'}</button>`;
+    $app.querySelector('#next').innerHTML = `<button class="next-btn pbox pbtn">${last ? '查看结果' : '下一题 ▶'}</button>`;
     $app.querySelector('.next-btn').onclick = next;
+  }
+
+  // 每答完一题后：处理来访猫的停留 / 出现
+  function tickVisitor() {
+    const s = session;
+    if (s.visitor) {
+      s.visitor.mood = 'normal';
+      if (--s.visitor.ttl <= 0) { toast(`${catDisplayName(PC.byId[s.visitor.id])} 等不及走掉了…`); s.visitor = null; s.sinceVisitor = 0; }
+      return;
+    }
+    s.sinceVisitor++;
+    const remaining = s.queue.length - s.pos;
+    const force = s.firstTotal >= 8 && !s.met.length && remaining <= 3 && remaining > 0;
+    if (force || (s.sinceVisitor >= 3 && Math.random() < 0.16)) {
+      const id = rollVisitor();
+      s.visitor = { id, ttl: 4, mood: 'normal' };
+      s.met.push(id);
+      setTimeout(() => { fx.meow(); toast(`有只${PC.byId[id].breed}在看你！点右上角喂它`); }, 200);
+    }
   }
 
   function next() {
     if (!session || !session.answered) return;
     session.pos++;
     session.current = null;
-    if (session.pos >= session.queue.length) { location.replace('#/result'); return; }
+    if (session.pos >= session.queue.length) { finishRound(); location.replace('#/result'); return; }
+    tickVisitor();
     viewQuiz();
     window.scrollTo(0, 0);
   }
 
+  // ================================================================ 投喂 / 驯服
+  function openFeed() {
+    const v = session && session.visitor;
+    if (!v) return;
+    const c = PC.byId[v.id];
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-wrap';
+    const render = (state = {}) => {
+      const known = pet.seen[c.id];
+      wrap.innerHTML = `<div class="modal pbox">
+        <span class="rarity ${c.rarity}">${PC.RARITY[c.rarity].name}</span>
+        <div class="stage">${catSVG(c.id, 'front', { mood: state.mood || 'normal' })}${state.thrown ? `<div class="thrown">${Room.icon(state.thrown, 3)}</div>` : ''}</div>
+        <h2>${known ? esc(c.name) : '？？？'} · ${esc(c.breed)}</h2>
+        ${state.msg ? `<div class="result-line ${state.ok ? 'ok' : 'ng'}">${state.msg}</div><p>${state.sub || ''}</p>` :
+          `<p>${owned(c.id) ? `已经是你的猫啦，再喂一次会更亲近（×${pet.cats[c.id].n}）` : '选一样零食喂它，喂成功就能带回家'}</p>`}
+        ${state.done ? `<div class="btn-row" style="grid-template-columns:1fr"><button class="btn pbox pbtn primary" data-close>${state.ok ? '好耶！' : '知道了'}</button></div>` :
+          state.busy ? '' : `<div class="feed-row">${Object.keys(ITEMS).map(k => `<button class="pbox pbtn" data-feed="${k}" ${pet.items[k] ? '' : 'disabled'}>${Room.icon(k, 3)}${ITEMS[k].name} ×${pet.items[k] || 0}<small>成功率 ${Math.round(tameChance(c.id, k) * 100)}%</small></button>`).join('')}</div>
+          <div class="btn-row" style="grid-template-columns:1fr"><button class="btn pbox pbtn" data-close>先不喂</button></div>`}
+      </div>`;
+    };
+    render();
+    document.body.appendChild(wrap);
+    wrap.addEventListener('click', e => {
+      if (e.target === wrap || e.target.closest('[data-close]')) { wrap.remove(); renderVisitor(); return; }
+      const f = e.target.closest('[data-feed]');
+      if (!f) return;
+      const k = f.dataset.feed;
+      if (!pet.items[k]) return;
+      pet.items[k]--; savePet(); refreshItems();
+      render({ thrown: k, busy: true });
+      setTimeout(() => render({ mood: 'eat', busy: true }), 500);
+      setTimeout(() => {
+        const ok = Math.random() < tameChance(c.id, k);
+        if (ok) {
+          const isNew = addCat(c.id);
+          session.tamed.push(c.id); session.visitor = null; session.sinceVisitor = 0;
+          fx.win();
+          render({ mood: 'happy', done: true, ok: true, msg: isNew ? '驯服成功！' : '亲密度 +10', sub: isNew ? `${c.name} 跟你回家了，去小屋看看它吧` : `${c.name} 更喜欢你了（第 ${pet.cats[c.id].n} 次）` });
+          setTimeout(() => { const st = wrap.querySelector('.stage'); if (st) burst(st, ['#ef5b6e', '#f6c945', '#ef7f98']); }, 50);
+        } else if (Math.random() < 0.5) {
+          fx.fail();
+          render({ mood: 'normal', ok: false, msg: '还想再吃一点…', sub: `它还在犹豫，再喂一次试试？` });
+          setTimeout(() => render({ mood: 'normal' }), 1200);
+        } else {
+          session.visitor = null; session.sinceVisitor = 0;
+          fx.fail();
+          render({ mood: 'sad', done: true, ok: false, msg: '吃完就跑了…', sub: '下次带更好的零食吧' });
+        }
+      }, 1300);
+    });
+  }
+
+  // ================================================================ 结果
+  function finishRound() {
+    const s = session;
+    if (s.finished) return;
+    s.finished = true;
+    stats.rounds++;
+    const pct = s.correct / s.firstTotal;
+    const extra = { snack: 0, dry: 0 };
+    if (pct >= 0.8) extra.snack++;
+    if (s.correct === s.firstTotal && s.firstTotal >= 5) { extra.dry++; stats.perfect++; }
+    gainItems(extra);
+    s.loot.snack += extra.snack; s.loot.dry += extra.dry;
+    saveProgress();
+  }
   function viewResult() {
     if (!session) { location.hash = '#/'; return; }
     const s = session;
     const pct = Math.round(s.correct / s.firstTotal * 100);
     const stamp = pct === 100 ? '満点' : pct >= 80 ? '優' : pct >= 60 ? '良' : '可';
     const label = pct === 100 ? '全部答对，太棒了！' : pct >= 80 ? '很不错，继续保持' : pct >= 60 ? '还可以，错题会自动安排复习' : '别灰心，多练几轮就熟了';
+    const loot = Object.keys(ITEMS).filter(k => s.loot[k]).map(k => `<span>${Room.icon(k, 2)}${ITEMS[k].name} ×${s.loot[k]}</span>`).join('');
+    const tamed = [...new Set(s.tamed)];
     $app.innerHTML = `
-      <div class="topbar"><button class="icon-btn" data-home aria-label="返回">${ICON.back}</button><div class="title"></div></div>
+      <div class="topbar"><button class="icon-btn pbox pbtn" data-home aria-label="返回">${ICON.back}</button><div class="title"></div>${itemsHTML()}</div>
       <div class="result">
         <div class="stamp">${stamp}</div>
         <div class="score">${s.correct}<small> / ${s.firstTotal}</small></div>
-        <div class="label">${label}</div>
+        <div class="label">${label}${s.bestCombo >= 3 ? `<br><small>最高连对 ${s.bestCombo} 题</small>` : ''}</div>
+        ${loot ? `<div class="section-h"><h2>本轮收获</h2></div><div class="loot pbox">${loot}</div>` : ''}
+        ${tamed.length ? `<div class="loot pbox" style="background:var(--gold-soft)">${tamed.map(id => `<span style="flex-direction:column">${catSVG(id, 'front', { mood: 'happy' }).replace('<svg', '<svg style="width:64px;height:auto"')}${esc(PC.byId[id].name)}</span>`).join('')}</div>` : ''}
         ${s.wrongs.length ? `<div class="section-h"><h2>本轮错题</h2><small>${s.wrongs.length} 题</small></div>
-          <div class="wrong-list">${s.wrongs.map(q => `<div class="item">${q.unit.type === 'vocab' ? q.answerHtml : `${q.stemHtml.replace('<span class="blank">　</span>', '<span class="blank">？</span>')}<br><span class="a">→ ${q.answerHtml}</span>`}</div>`).join('')}</div>` : ''}
-        <div class="btn-row">
-          <button class="btn" data-home>返回题库</button>
-          <button class="btn primary" data-again>再来一轮</button>
-        </div>
+          <div class="wrong-list">${s.wrongs.map(q => `<div class="item pbox">${q.unit.type === 'vocab' ? q.answerHtml : `${q.stemHtml.replace('<span class="blank">　</span>', '<span class="blank">？</span>')}<br><span class="a">→ ${q.answerHtml}</span>`}</div>`).join('')}</div>` : ''}
+        <div class="btn-row"><button class="btn pbox pbtn" data-home>回小屋</button><button class="btn pbox pbtn primary" data-again>再来一轮</button></div>
       </div>`;
     fx.finish();
     const scoreEl = $app.querySelector('.score');
     let n = 0; const tick = () => { scoreEl.firstChild.textContent = n; if (n++ < s.correct) setTimeout(tick, Math.max(20, 500 / (s.correct || 1))); };
     tick();
-    if (s.bestCombo >= 3) $app.querySelector('.label').insertAdjacentHTML('beforeend', `<br><small>最高连对 ${s.bestCombo} 题</small>`);
-    const back = () => { const id = s.deckId; session = null; location.replace(`#/deck/${encodeURIComponent(id)}`); };
-    $app.querySelectorAll('[data-home]').forEach(b => b.onclick = back);
-    $app.querySelector('[data-again]').onclick = () => { const { deckId, mode } = s; history.replaceState(null, '', `#/deck/${encodeURIComponent(deckId)}`); startSession(deckId, mode); };
+    const back = () => { const sc = s.scope; session = null; location.replace(sc === '__mix' ? '#/' : `#/deck/${encodeURIComponent(sc)}`); };
+    $app.querySelectorAll('[data-home]').forEach(b => b.onclick = () => { session = null; location.replace('#/'); });
+    $app.querySelector('[data-again]').onclick = () => { const { scope, mode } = s; history.replaceState(null, '', scope === '__mix' ? '#/' : `#/deck/${encodeURIComponent(scope)}`); startSession(scope, mode); };
+    void back;
   }
 
+  // ================================================================ 猫咪图鉴
+  function viewCats() {
+    const have = ownedIds().length;
+    $app.innerHTML = `
+      <div class="topbar"><button class="icon-btn pbox pbtn" data-go="#/" aria-label="返回">${ICON.back}</button><div class="title">猫咪图鉴</div>${itemsHTML()}</div>
+      <div class="dex-head"><b>已收集 ${have} / ${PC.LIST.length}</b><small style="color:var(--ink-3)">答题时猫咪会随机来访</small></div>
+      <div class="dex">${PC.LIST.map(c => {
+        const o = pet.cats[c.id];
+        if (o) return `<button class="cell pbox pbtn ${c.rarity}" data-go="#/cat/${c.id}">${catSVG(c.id, 'lie')}<span class="nm">${esc(c.name)}</span><span class="br">${esc(c.breed)}</span>${heartsHTML(o.aff)}<span class="cnt">×${o.n}</span></button>`;
+        const hiddenUnknown = c.rarity === 'hidden' && !pet.seen[c.id];
+        return `<div class="cell pbox ${c.rarity}">${catSVG(c.id, 'lie', { silhouette: true })}<span class="nm">？？？</span><span class="br">${hiddenUnknown ? '隐藏猫咪' : esc(c.breed)}</span><span class="cnt">${PC.RARITY[c.rarity].name}</span></div>`;
+      }).join('')}</div>
+      <div class="footer-note">普通猫可以重复收集，次数越多越亲近 · 稀有和隐藏猫很少出现</div>`;
+  }
+  function viewCat(id) {
+    const c = PC.byId[id], o = pet.cats[id];
+    if (!c || !o) { location.hash = '#/cats'; return; }
+    const lv = affLevel(o.aff), next = AFF_LEVELS[lv];
+    $app.innerHTML = `
+      <div class="topbar"><button class="icon-btn pbox pbtn" data-go="#/cats" aria-label="返回">${ICON.back}</button><div class="title"></div>${itemsHTML()}</div>
+      <div class="cat-detail">
+        <div class="poses pbox" id="poses">
+          ${PC.svg(id, 'front', { scale: 4 })}${PC.svg(id, 'walk', { scale: 3 })}${PC.svg(id, 'lie', { scale: 3 })}
+        </div>
+        <h1>${esc(c.name)}</h1>
+        <div class="sub">${esc(c.breed)} · <span class="rarity ${c.rarity}">${PC.RARITY[c.rarity].name}</span> · 收集 ×${o.n}</div>
+        <p class="sub" style="margin-top:8px">${esc(c.desc)}</p>
+        <div class="aff pbox">
+          <div class="row"><span>亲密度 ${o.aff}${next != null ? ` / ${next}` : '（满）'}</span>${heartsHTML(o.aff)}</div>
+          ${segBar(next != null ? Math.min(100, (o.aff - AFF_LEVELS[lv - 1]) / (next - AFF_LEVELS[lv - 1]) * 100) : 100)}
+        </div>
+        <div class="feed-row">${Object.keys(ITEMS).map(k => `<button class="pbox pbtn" data-feed="${k}" ${pet.items[k] ? '' : 'disabled'}>${Room.icon(k, 3)}${ITEMS[k].name} ×${pet.items[k] || 0}<small>亲密度 +${ITEMS[k].aff}</small></button>`).join('')}</div>
+        <div class="btn-row" style="grid-template-columns:1fr;margin-top:14px">
+          <button class="btn pbox pbtn ${pet.fav === id ? '' : 'primary'}" data-fav ${pet.fav === id ? 'disabled' : ''}>${pet.fav === id ? '已是看板猫' : '设为看板猫（选题时陪你）'}</button>
+        </div>
+      </div>`;
+    $app.querySelectorAll('[data-feed]').forEach(b => b.onclick = e => {
+      const k = b.dataset.feed;
+      if (!pet.items[k]) return;
+      const before = affLevel(o.aff);
+      pet.items[k]--; o.aff += ITEMS[k].aff; savePet();
+      fx.purr();
+      floatUp(e.clientX - 10, e.clientY - 24, Room.icon('heart', 2) + '+' + ITEMS[k].aff);
+      const poses = document.getElementById('poses');
+      poses.innerHTML = `${PC.svg(id, 'front', { scale: 4, mood: 'eat' })}${PC.svg(id, 'walk', { scale: 3 })}${PC.svg(id, 'lie', { scale: 3, mood: 'happy' })}`;
+      setTimeout(() => { if (affLevel(o.aff) > before) { fx.win(); toast(`${c.name} 的亲密度升级了！`); } viewCat(id); }, 900);
+    });
+    $app.querySelector('[data-fav]').onclick = () => { pet.fav = id; savePet(); toast(`${c.name} 会在你选题时陪着你`); viewCat(id); };
+  }
+
+  // ================================================================ 五十音图
+  const SEION = ['あa いi うu えe おo', 'かka きki くku けke こko', 'さsa しshi すsu せse そso', 'たta ちchi つtsu てte とto', 'なna にni ぬnu ねne のno', 'はha ひhi ふfu へhe ほho', 'まma みmi むmu めme もmo', 'やya _ ゆyu _ よyo', 'らra りri るru れre ろro', 'わwa _ _ _ をwo', 'んn _ _ _ _'];
+  const DAKU = ['がga ぎgi ぐgu げge ごgo', 'ざza じji ずzu ぜze ぞzo', 'だda ぢji づzu でde どdo', 'ばba びbi ぶbu べbe ぼbo', 'ぱpa ぴpi ぷpu ぺpe ぽpo'];
+  const YOON = ['きゃkya きゅkyu きょkyo', 'しゃsha しゅshu しょsho', 'ちゃcha ちゅchu ちょcho', 'にゃnya にゅnyu にょnyo', 'ひゃhya ひゅhyu ひょhyo', 'みゃmya みゅmyu みょmyo', 'りゃrya りゅryu りょryo', 'ぎゃgya ぎゅgyu ぎょgyo', 'じゃja じゅju じょjo', 'びゃbya びゅbyu びょbyo', 'ぴゃpya ぴゅpyu ぴょpyo'];
+  function kanaCells(rows, kata) {
+    return rows.join(' ').split(' ').map(t => {
+      if (t === '_') return '<div class="kana-cell blank"></div>';
+      const m = t.match(/^([぀-ゟ]+)(.+)$/);
+      const k = kata ? toKata(m[1]) : m[1];
+      return `<button class="kana-cell pbox pbtn" data-kana="${k}"><b>${k}</b><small>${m[2]}</small></button>`;
+    }).join('');
+  }
+  function viewKana(script) {
+    const kata = script === 'katakana';
+    const deck = allDecks().find(d => d.kanaChart === (kata ? 'katakana' : 'hiragana'));
+    $app.innerHTML = `
+      <div class="topbar"><button class="icon-btn pbox pbtn" data-back aria-label="返回">${ICON.back}</button><div class="title">五十音图</div>
+        <div class="seg"><button class="${kata ? '' : 'on'}" data-go="#/kana">平假名</button><button class="${kata ? 'on' : ''}" data-go="#/kana/katakana">片假名</button></div></div>
+      <div class="section-h"><h2>清音</h2><small>点一下听发音</small></div>
+      <div class="kana-grid c5">${kanaCells(SEION, kata)}</div>
+      <div class="section-h"><h2>浊音 · 半浊音</h2></div>
+      <div class="kana-grid c5">${kanaCells(DAKU, kata)}</div>
+      <div class="section-h"><h2>拗音</h2></div>
+      <div class="kana-grid c3">${kanaCells(YOON, kata)}</div>
+      ${deck ? `<button class="big-btn pbox pbtn" style="margin-top:16px" data-go="#/deck/${deck.id}">去练习${kata ? '片' : '平'}假名 <span class="arrow">▶</span></button>` : ''}`;
+    $app.querySelector('[data-back]').onclick = () => history.length > 1 ? history.back() : (location.hash = '#/');
+    $app.querySelectorAll('[data-kana]').forEach(b => b.onclick = () => {
+      $app.querySelectorAll('.kana-cell.on').forEach(x => x.classList.remove('on'));
+      b.classList.add('on');
+      speak(toHira(b.dataset.kana), b);
+    });
+  }
+
+  // ================================================================ 设置 & 备份
   function seg(name, opts) {
     return `<div class="seg" data-set="${name}">${opts.map(([v, l]) => `<button data-v="${v}" class="${String(settings[name]) === String(v) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
   }
-
+  function exportBackup() {
+    const data = { app: 'quiz-book', v: 2, at: new Date().toISOString(), settings, progress, days, stats, pet };
+    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `刷题本备份-${todayKey()}.json`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    LS.set('kb.backupAt', Date.now());
+    toast('备份文件已导出，请保存好');
+  }
+  function importBackup(file) {
+    const r = new FileReader();
+    r.onload = () => {
+      try {
+        const d = JSON.parse(r.result);
+        if (d.app !== 'quiz-book' || !d.progress) throw new Error('不是刷题本的备份文件');
+        if (!confirm(`导入 ${String(d.at || '').slice(0, 10)} 的备份？当前设备上的进度会被覆盖。`)) return;
+        settings = Object.assign({}, DEFAULT_SETTINGS, d.settings || {});
+        progress = d.progress || {}; days = d.days || {};
+        stats = Object.assign({ correct: 0, answered: 0, seconds: 0, rounds: 0, perfect: 0 }, d.stats || {});
+        pet = d.pet || newPet();
+        saveSettings(); saveProgress(); savePet();
+        homeLayout = null;
+        toast('导入成功'); viewSettings();
+      } catch (e) { toast('导入失败：' + e.message); }
+    };
+    r.readAsText(file);
+  }
   function viewSettings() {
+    const last = LS.get('kb.backupAt', 0);
     $app.innerHTML = `
-      <div class="topbar"><button class="icon-btn" data-go="#/" aria-label="返回">${ICON.back}</button><div class="title">设置</div></div>
+      <div class="topbar"><button class="icon-btn pbox pbtn" data-go="#/" aria-label="返回">${ICON.back}</button><div class="title">设置</div></div>
       <div class="settings">
-        <div class="set-group">
-          <div class="set-row"><div class="l">假名注音<small>汉字上方的平假名读音</small></div>${seg('furigana', [['always', '一直显示'], ['after', '答后显示']])}</div>
-          <div class="set-row"><div class="l">答题后自动朗读<small>系统没有日语语音时自动用在线发音</small></div>${seg('autoSpeak', [['false', '关'], ['true', '开']])}</div>
-          <div class="set-row"><div class="l">音效<small>答对 / 答错的提示音</small></div>${seg('sfx', [['false', '关'], ['true', '开']])}</div>
+        <div class="set-group pbox">
+          <div class="set-row"><div class="l">假名注音<small>汉字上方的平假名读音</small></div>${seg('furigana', [['always', '一直'], ['after', '答后']])}</div>
+          <div class="set-row"><div class="l">答题后自动朗读<small>没有日语语音时用在线发音</small></div>${seg('autoSpeak', [['false', '关'], ['true', '开']])}</div>
+          <div class="set-row"><div class="l">音效</div>${seg('sfx', [['false', '关'], ['true', '开']])}</div>
           <div class="set-row"><div class="l">震动反馈<small>仅部分安卓手机支持</small></div>${seg('haptics', [['false', '关'], ['true', '开']])}</div>
           <div class="set-row"><div class="l">每轮题数</div>${seg('roundSize', [[10, '10'], [20, '20'], [30, '30'], [50, '50']])}</div>
         </div>
-        <div class="set-group">
-          <button class="set-row" style="width:100%;text-align:left" data-refresh><div class="l">更新题库<small>拉取最新题目（平时打开会自动更新）</small></div></button>
-          <button class="set-row" style="width:100%;text-align:left" data-reset><div class="l danger">清空答题进度<small>所有题库的记录都会删除</small></div></button>
+        <div class="set-group pbox">
+          <button class="set-row pbtn" data-export><div class="l">导出进度备份<small>${last ? '上次备份：' + todayKey(new Date(last)) : '还没有备份过'} · 包括答题记录、道具和猫咪</small></div>▶</button>
+          <label class="set-row pbtn" style="cursor:pointer"><div class="l">导入备份<small>换手机或清了浏览器数据后用</small></div>▶<input type="file" accept=".json,application/json" data-import hidden></label>
         </div>
-        <div class="footer-note">刷题本 · 题库位于 GitHub 仓库的 decks/ 目录</div>
+        <div class="set-group pbox">
+          <button class="set-row pbtn" data-refresh><div class="l">更新题库<small>拉取最新题目（平时打开会自动更新）</small></div>▶</button>
+          <button class="set-row pbtn" data-reset><div class="l danger">清空所有数据<small>答题进度、道具、猫咪都会删除</small></div>▶</button>
+        </div>
+        <div class="footer-note">iPhone 上长时间不打开网页，浏览器可能会清掉数据，建议每周导出一次备份</div>
       </div>`;
     $app.querySelectorAll('[data-set]').forEach(g => g.querySelectorAll('button').forEach(b => b.onclick = () => {
       const k = g.dataset.set; let v = b.dataset.v;
       if (k === 'roundSize') v = +v; if (['autoSpeak', 'sfx', 'haptics'].includes(k)) v = v === 'true';
       settings[k] = v; saveSettings(); viewSettings();
     }));
+    $app.querySelector('[data-export]').onclick = exportBackup;
+    $app.querySelector('[data-import]').onchange = e => e.target.files[0] && importBackup(e.target.files[0]);
     $app.querySelector('[data-refresh]').onclick = () => location.reload();
     $app.querySelector('[data-reset]').onclick = () => {
-      if (confirm('确定清空所有答题进度？此操作不可撤销。')) { progress = {}; days = {}; saveProgress(); toast('已清空'); }
+      if (confirm('确定清空所有数据？答题进度、道具和猫咪都会删除，且不可撤销。')) {
+        progress = {}; days = {}; stats = { correct: 0, answered: 0, seconds: 0, rounds: 0, perfect: 0 }; pet = newPet();
+        saveProgress(); savePet(); homeLayout = null; toast('已清空');
+      }
     };
   }
 
-  // ---------------------------------------------------------------- router
+  // ================================================================ 路由
   function route() {
     const h = location.hash || '#/';
-    stopSpeech();
+    stopSpeech(); closeSheet();
+    document.querySelectorAll('.modal-wrap').forEach(m => m.remove());
     if (h.startsWith('#/deck/')) viewDeck(decodeURIComponent(h.slice(7)));
     else if (h === '#/quiz') viewQuiz();
     else if (h === '#/result') viewResult();
     else if (h === '#/settings') viewSettings();
+    else if (h === '#/cats') viewCats();
+    else if (h.startsWith('#/cat/')) viewCat(h.slice(6));
+    else if (h.startsWith('#/kana')) viewKana(h.slice(7));
     else viewHome();
     if (h !== '#/quiz') window.scrollTo(0, 0);
   }
-
   document.addEventListener('click', e => {
     const g = e.target.closest('[data-go]');
     if (g) location.hash = g.dataset.go;
   });
   document.addEventListener('keydown', e => {
-    if (location.hash !== '#/quiz' || !session) return;
+    if (location.hash !== '#/quiz' || !session || document.querySelector('.modal-wrap')) return;
     const k = e.key.toLowerCase();
     const idx = '1234'.indexOf(k) >= 0 ? '1234'.indexOf(k) : 'abcd'.indexOf(k);
     if (!session.answered && idx >= 0 && idx < session.current.q.options.length) answer(idx);
@@ -630,15 +981,9 @@
   window.addEventListener('hashchange', route);
 
   (async () => {
-    $app.innerHTML = '<div class="loading">加载题库中…</div>';
-    try {
-      await loadData();
-      route();
-    } catch (e) {
-      $app.innerHTML = `<div class="loading"><div style="text-align:center">题库加载失败<br><small>${esc(e.message)}</small><br><small>如果是直接双击打开的 index.html，请改用本地服务器或 GitHub Pages 访问</small></div></div>`;
-    }
-    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-      navigator.serviceWorker.register('sw.js').catch(() => {});
-    }
+    $app.innerHTML = '<div class="loading">加载中…</div>';
+    try { await loadData(); route(); }
+    catch (e) { $app.innerHTML = `<div class="loading"><div style="text-align:center">题库加载失败<br><small>${esc(e.message)}</small><br><small>请用 GitHub Pages 或本地服务器打开</small></div></div>`; }
+    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
   })();
 })();

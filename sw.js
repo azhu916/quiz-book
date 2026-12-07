@@ -1,6 +1,6 @@
 // 离线缓存：全部网络优先（保证拿到最新题目和程序），离线时回退到缓存
-const CACHE = 'kb-v2';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
+const CACHE = 'kb-v3';
+const SHELL = ['./', 'index.html', 'style.css', 'pixelcats.js', 'room.js', 'app.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

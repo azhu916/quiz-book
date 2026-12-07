@@ -30,6 +30,8 @@ decks/
   "icon": "🌸",                    // 一个 emoji
   "color": "ai",                  // 可选：ai(藍) / shu(朱) / matcha(抹茶) / gold
   "vocabModes": ["jp2zh", "zh2jp", "reading"],   // 可选，默认三种都出
+  "modeNames": { "jp2zh": { "kind": "看假名选读音", "prompt": "选择正确的罗马音" } },  // 可选，改卡片上的题型名和提示语
+  "kanaChart": "hiragana",        // 可选，仅五十音题库使用，题库页会显示"五十音图"入口
   "vocab": [ ... ],               // 单词（可选）
   "questions": [ ... ]            // 自由选择题（可选）
 }
@@ -79,3 +81,11 @@ node tools/validate.mjs
 ```
 
 会检查 JSON 语法、id 重复、选项数量、answer 是否越界、汉字是否缺少读音等。
+
+## 代码结构（改功能时参考，加题不需要看）
+
+- `app.js`：页面、答题、道具、猫咪来访与驯服、备份
+- `pixelcats.js`：14 只像素猫的数据和三种姿势（正面 / 走路 / 趴着）的绘制
+- `room.js`：首页像素小屋和道具小图标
+- `style.css`：像素风样式
+- 用户数据只存在浏览器 localStorage（`kb.progress` 进度、`kb.pet` 道具和猫），不要改这些键名，否则用户进度会丢

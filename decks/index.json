@@ -1,5 +1,7 @@
 {
   "general": [
+    "decks/general/kana-hiragana.json",
+    "decks/general/kana-katakana.json",
     "decks/general/jp-core-vocab.json",
     "decks/general/jp-grammar-n3.json"
   ],
