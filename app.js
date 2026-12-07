@@ -41,7 +41,7 @@
   const saveProgress = () => { LS.set('kb.progress', progress); LS.set('kb.days', days); LS.set('kb.stats', stats); };
   const savePet = () => LS.set('kb.pet', pet);
 
-  const APP_VERSION = '2026.12.08-5';  // 每次发布改一下，设置页底部会显示
+  const APP_VERSION = '2026.12.08-6';  // 每次发布改一下，设置页底部会显示
   const DAY = 86400000;
   const INTERVALS = [0, 1, 2, 4, 8, 16, 32].map(d => d * DAY);
   const MASTERED_BOX = 4;
@@ -1245,6 +1245,59 @@
     });
   }
 
+  // ================================================================ 新手教程
+  function tutorialSlides() {
+    const p = (v, t) => (v / t * 100).toFixed(2) + '%';
+    const V = PC.VIEWS;
+    const miniRoom = `<div class="tut-room">${Room.shell('studio', false)}
+      <div style="position:absolute;left:${p(36, 96)};top:${p(4, 72)};width:${p(36, 96)}">${Room.furn('window', false)}</div>
+      <div style="position:absolute;left:${p(6, 96)};top:${p(58, 72)};width:${p(30, 96)}">${Room.furn('bed', false)}</div>
+      <div style="position:absolute;left:${p(70, 96)};top:${p(36, 72)};width:${p(22, 96)}">${Room.furn('tree', false)}</div>
+      <div style="position:absolute;left:${p(21 - V.lie.w / 2, 96)};top:${p(65 - V.lie.h, 72)};width:${p(V.lie.w, 96)}">${catSVG('nico', 'lie', { mood: 'sleep' })}</div>
+      <div style="position:absolute;left:${p(81 - V.lie.w / 2, 96)};top:${p(36 - V.lie.h, 72)};width:${p(V.lie.w, 96)}">${catSVG('mochi', 'lie')}</div>
+      <div style="position:absolute;left:${p(44, 96)};top:${p(68 - V.walk.h, 72)};width:${p(V.walk.w, 96)}">${catSVG('kuro', 'walk')}</div>
+      <span class="tut-tag" style="right:4%;top:5%">${Room.icon('hammer', 1)}布置</span></div>`;
+    return [
+      { art: `<div class="tut-hero">${catSVG('nico', 'front', { mood: 'happy' })}<span class="f1">${Room.icon('stick', 3)}</span><span class="f2">${Room.icon('coin', 3)}</span><span class="f3">${Room.icon('heart', 3)}</span></div>`,
+        title: '欢迎来到刷题本', text: '一边刷题，一边养一屋子的猫。<br>花 30 秒看看怎么玩吧！' },
+      { art: `<div class="tut-q pbox"><div class="stem"><ruby>諦<rt>あきら</rt></ruby>める</div>
+          <div class="opts"><i>A 坚持</i><i class="ok">B 放弃</i><i>C 期待</i><i>D 着急</i></div></div>`,
+        title: '① 开始学习', text: '点首页的「开始学习」选一个题库。<br>每题四选一，汉字上都标着读音。<br>答对能拿到 <b>猫条</b> 和 <b>金币</b>。' },
+      { art: `<div class="tut-visit"><div class="cat">${catSVG('mike', 'front')}<span class="mark">!</span></div>
+          <div class="side">${Room.icon('stick', 3)}${Room.icon('snack', 3)}${Room.icon('dry', 3)}</div>${heartsHTML(3)}</div>`,
+        title: '② 猫咪来访', text: '答题时，右上角偶尔会有猫来看你。<br>点它、喂零食，就有机会带回家。<br>同一只猫再驯服会加亲密度，满 5 格还会送你礼物。' },
+      { art: miniRoom,
+        title: '③ 布置小屋', text: '用金币在「商店」买家具和新小屋，点「布置」拖动摆放。<br>小屋里的猫会自己走动、睡觉，可以摸摸，也可以拎起来。' },
+      { art: `<div class="tut-hero">${Room.icon('gift', 6)}</div>`,
+        title: '每天都来看看', text: '首页每天有一份 <b>每日礼物</b>。<br>进度只保存在这台手机上，记得偶尔去「设置」导出备份。' },
+    ];
+  }
+  function showTutorial() {
+    document.querySelectorAll('.modal-wrap.tut-wrap').forEach(m => m.remove());
+    const slides = tutorialSlides();
+    let i = 0;
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-wrap tut-wrap';
+    const close = () => { LS.set('kb.tutorial', 1); wrap.remove(); };
+    const render = () => {
+      const s = slides[i], last = i === slides.length - 1;
+      wrap.firstChild.innerHTML = `
+        <div class="tut-art">${s.art}</div>
+        <h2>${s.title}</h2><p>${s.text}</p>
+        <div class="tut-dots">${slides.map((_, j) => `<i class="${j === i ? 'on' : ''}"></i>`).join('')}</div>
+        <div class="btn-row">${i ? '<button class="btn pbox pbtn" data-prev>上一步</button>' : '<button class="btn pbox pbtn" data-skip>跳过</button>'}
+          <button class="btn pbox pbtn primary" data-next>${last ? '开始吧！' : '下一步'}</button></div>`;
+    };
+    wrap.innerHTML = '<div class="modal pbox tut"></div>';
+    render();
+    document.body.appendChild(wrap);
+    wrap.addEventListener('click', e => {
+      if (e.target.closest('[data-skip]')) return close();
+      if (e.target.closest('[data-prev]')) { i--; render(); return; }
+      if (e.target.closest('[data-next]')) { if (i === slides.length - 1) { fx.win(); return close(); } i++; render(); }
+    });
+  }
+
   // ================================================================ 设置 & 备份
   function seg(name, opts) {
     return `<div class="seg" data-set="${name}">${opts.map(([v, l]) => `<button data-v="${v}" class="${String(settings[name]) === String(v) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
@@ -1292,6 +1345,9 @@
           <div class="set-row"><div class="l">每轮题数</div>${seg('roundSize', [[10, '10'], [20, '20'], [30, '30'], [50, '50']])}</div>
         </div>
         <div class="set-group pbox">
+          <button class="set-row pbtn" data-tutorial><div class="l">新手教程<small>再看一遍怎么玩</small></div>▶</button>
+        </div>
+        <div class="set-group pbox">
           <button class="set-row pbtn" data-export><div class="l">导出进度备份<small>${last ? '上次备份：' + todayKey(new Date(last)) : '还没有备份过'} · 包括答题记录、道具和猫咪</small></div>▶</button>
           <label class="set-row pbtn" style="cursor:pointer"><div class="l">导入备份<small>换手机或清了浏览器数据后用</small></div>▶<input type="file" accept=".json,application/json" data-import hidden></label>
         </div>
@@ -1317,6 +1373,7 @@
       } catch {}
       location.replace(location.pathname + '?u=' + Date.now() + '#/');
     };
+    $app.querySelector('[data-tutorial]').onclick = showTutorial;
     $app.querySelector('[data-reset]').onclick = async () => {
       if (await askConfirm('确定清空所有数据？', '答题进度、道具、家具和猫咪都会删除，且不可撤销。', '清空')) {
         progress = {}; days = {}; stats = { correct: 0, answered: 0, seconds: 0, rounds: 0, perfect: 0 }; pet = newPet();
@@ -1357,7 +1414,11 @@
 
   (async () => {
     $app.innerHTML = '<div class="loading">加载中…</div>';
-    try { await loadData(); route(); }
+    try {
+      await loadData(); route();
+      // 新用户第一次打开：弹出新手教程（老用户已有进度就不打扰）
+      if (!LS.get('kb.tutorial', 0)) { if (Object.keys(progress).length || stats.answered) LS.set('kb.tutorial', 1); else setTimeout(showTutorial, 400); }
+    }
     catch (e) { $app.innerHTML = `<div class="loading"><div style="text-align:center">题库加载失败<br><small>${esc(e.message)}</small><br><small>请用 GitHub Pages 或本地服务器打开</small></div></div>`; }
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
       // 有新版本接管页面时自动刷新一次，免得新旧文件混用
