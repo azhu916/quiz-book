@@ -169,7 +169,13 @@
       V.blush.forEach(([x, y]) => put(x, y, '#f3a0ad'));
       V.nose.forEach(([x, y]) => put(x, y, '#e8869a'));
       V.eyes.forEach(([x, y]) => {
-        if (mood === 'happy') { put(x - 1, y, lid); put(x, y - 1, lid); put(x + 1, y, lid); out[y][x] = out[y][x] === eyeC ? null : out[y][x]; put(x, y, (pattern(L, 'head', x, y, B, view, V) || L.base)); }
+        if (mood === 'happy') {
+          // 两只眼睛离得近（趴着的姿势）时，右边的笑眼往外挪 1 格，免得连在一起（左边再挪会碰到脸的轮廓）
+          const close = V.eyes.length === 2 && Math.abs(V.eyes[1][0] - V.eyes[0][0]) < 5;
+          const cx = close && x > V.face[0] ? x + 1 : x;
+          put(x, y, pattern(L, 'head', x, y, B, view, V) || L.base);
+          put(cx - 1, y, lid); put(cx, y - 1, lid); put(cx + 1, y, lid);
+        }
         else if (mood === 'sleep' || mood === 'eat') { put(x, y, lid); if (view !== 'walk') { put(x - 1, y, lid); } }
         else if (mood === 'sad') { put(x, y, eyeC); put(x, y + 1, '#8cc4f5'); }
         else put(x, y, eyeC);
