@@ -5,7 +5,5 @@
     "decks/general/jp-core-vocab.json",
     "decks/general/jp-grammar-n3.json"
   ],
-  "special": [
-    "decks/special/minecraft-japanese.json"
-  ]
+  "special": []
 }
