@@ -18,7 +18,7 @@
   let stats = Object.assign({ correct: 0, answered: 0, seconds: 0, rounds: 0, perfect: 0 }, LS.get('kb.stats', {}));
   let pet = migratePet(LS.get('kb.pet', null) || newPet());
   function newPet() {
-    return { v: 3, items: { stick: 3, snack: 1, dry: 0 }, coins: 50, furn: {}, home: { cur: 'studio', houses: { studio: { items: [] } } },
+    return { v: 3, items: { stick: 0, snack: 3, dry: 0 }, coins: 50, furn: {}, home: { cur: 'studio', houses: { studio: { items: [] } } },
       gifts: {}, giftSeen: {}, cats: { nico: { n: 1, aff: 1, at: Date.now() } }, seen: { nico: true }, giftDay: '', fav: 'nico', pets: {} };
   }
   // 旧存档升级：旧家具搬进新小屋，旧壁纸/地板退回金币，亲密度改成 5 格制
@@ -240,15 +240,16 @@
   // ================================================================ 道具 & 猫
   // 驯服成功率（再乘稀有度系数：普通 ×1、稀有 ×0.7、隐藏 ×0.5）
   const ITEMS = {
-    stick: { name: '猫条', chance: 0.25 },
-    snack: { name: '零食', chance: 0.4 },
-    dry:   { name: '冻干', chance: 0.6 },
+    snack: { name: '小鱼干', chance: 0.25 },
+    dry:   { name: '冻干', chance: 0.4 },
+    stick: { name: '猫条', chance: 0.6 },
   };
+  const MAX_FEED_ATTEMPTS = 2;
   const GIFT_CHANCE = 0.9;
   const MAX_HEARTS = 5;
   // 亲密度满了以后再驯服，猫会送的礼物
   const GIFTS = {
-    nico: ['g_fish', '小鱼干'], mochi: ['g_feather', '白羽毛'], kuro: ['g_bell', '金铃铛'], tora: ['g_leaf', '幸运叶子'],
+    nico: ['g_fish', '猫咪赠礼 · 小鱼干'], mochi: ['g_feather', '白羽毛'], kuro: ['g_bell', '金铃铛'], tora: ['g_leaf', '幸运叶子'],
     ushi: ['g_milk', '牛奶瓶'], haiiro: ['g_button', '蓝纽扣'], kinako: ['g_onigiri', '饭团'], mike: ['g_omamori', '御守'],
     sabi: ['g_shell', '贝壳'], sora: ['g_ribbon', '蓝缎带'], hime: ['g_crown', '小皇冠'], maneki: ['g_koban', '小判金币'],
     hoshi: ['g_starshard', '星星碎片'], sakura: ['g_petal', '樱花瓣'],
@@ -621,7 +622,7 @@
     }
     $app.innerHTML = `${top}
       ${roomHTML()}
-      ${giftReady ? `<button class="gift-btn pbox pbtn" data-gift>${Room.icon('gift', 3)}<span><b>每日礼物</b><small>今天的金币和零食到了，点我领取</small></span></button>` : ''}
+      ${giftReady ? `<button class="gift-btn pbox pbtn" data-gift>${Room.icon('gift', 3)}<span><b>每日礼物</b><small>今天的金币到了，点我领取</small></span></button>` : ''}
       <div class="stats-strip pbox">
         <div><b>${days[todayKey()] || 0}</b><span>今日答题</span></div>
         <div class="hot"><b>${streak()}</b><span>连续天数</span></div>
@@ -691,13 +692,13 @@
   }
 
   function claimGift(btn) {
-    const s = streak();
-    const gift = { stick: 3, snack: 2, dry: s >= 3 ? 2 : 1, coin: 20 };
-    pet.giftDay = todayKey();
-    gainItems(gift);
+    const today = todayKey();
+    if (pet.giftDay === today) return;
+    pet.giftDay = today;
+    gainItems({ coin: 20 });
     fx.win();
     burst(btn, ['#e2574c', '#f6c945', '#ef7f98', '#4f86c6']);
-    toast(`领取了 金币×20 猫条×${gift.stick} 零食×${gift.snack} 冻干×${gift.dry}${s >= 3 ? '（连续学习奖励）' : ''}`);
+    toast('领取了 金币×20');
     setTimeout(viewHome, 500);
   }
 
@@ -901,7 +902,7 @@
     if (sp) sp.onclick = () => speak(q.speakText, sp);
     bindVisitor();
     $app.querySelector('[data-quit]').onclick = async () => {
-      if (!(session.pos === 0 && !session.answered) && !(await askConfirm('退出本轮练习？', '已答的题会保留进度，获得的道具也不会丢。', '退出', '继续答题'))) return;
+      if (!(session.pos === 0 && !session.answered) && !(await askConfirm('退出本轮练习？', '已答的题和获得的金币会保留，完成本轮后才能领取小鱼干等奖励。', '退出', '继续答题'))) return;
       const sc = session.scope; session = null;
       location.replace(sc === '__mix' ? '#/' : `#/deck/${encodeURIComponent(sc)}`);
     };
@@ -934,19 +935,19 @@
     session.results[session.pos] = ok;
     if (!entry.retry) {
       record(entry.unit.key, ok);
+      session.combo = ok ? session.combo + 1 : 0;
+      session.bestCombo = Math.max(session.bestCombo, session.combo);
       if (ok) {
         session.correct++;
-        gainItems({ stick: 1, coin: 2 }); session.loot.stick++; session.loot.coin += 2;
+        const bonus = session.combo % 5 === 0 ? 5 : 0;
+        const coins = 2 + bonus;
+        gainItems({ coin: coins });
+        session.loot.coin += coins;
         const r = optEls[i].getBoundingClientRect();
-        floatUp(r.right - 100, r.top, Room.icon('stick', 2) + '+1 ' + Room.icon('coin', 2) + '+2');
+        floatUp(r.right - 100, r.top, Room.icon('coin', 2) + '+' + coins);
+        if (bonus) toast(`连对 ${session.combo} 题！额外获得 金币×${bonus}`);
       }
     } else saveProgress();
-    session.combo = ok ? session.combo + 1 : 0;
-    session.bestCombo = Math.max(session.bestCombo, session.combo);
-    if (ok && session.combo > 0 && session.combo % 5 === 0) {
-      gainItems({ snack: 1 }); session.loot.snack++;
-      setTimeout(() => toast(`连对 ${session.combo} 题！获得 零食×1`), 300);
-    }
     if (ok) { burst(optEls[i]); session.combo >= 3 && session.combo % 3 === 0 ? fx.combo() : fx.correct(); card.classList.add('glow'); }
     else { fx.wrong(); card.classList.add('nope'); }
     if (!ok && !session.seenWrong.has(entry.unit.key)) {
@@ -992,7 +993,7 @@
     const force = s.firstTotal >= 8 && !s.met.length && remaining <= 3 && remaining > 0;
     if (force || (s.sinceVisitor >= 3 && Math.random() < 0.16)) {
       const id = rollVisitor();
-      s.visitor = { id, ttl: 4, mood: 'normal' };
+      s.visitor = { id, ttl: 4, mood: 'normal', attempts: 0, feeding: false };
       s.met.push(id);
       setTimeout(() => { fx.meow(); toast(`有只${PC.byId[id].breed}在看你！点右上角喂它`); }, 200);
     }
@@ -1010,8 +1011,9 @@
 
   // ================================================================ 投喂 / 驯服
   function openFeed() {
-    const v = session && session.visitor;
-    if (!v) return;
+    const s = session;
+    const v = s && s.visitor;
+    if (!v || v.feeding || v.attempts >= MAX_FEED_ATTEMPTS) return;
     const c = PC.byId[v.id];
     const wrap = document.createElement('div');
     wrap.className = 'modal-wrap';
@@ -1026,6 +1028,7 @@
         <h2>${known ? esc(c.name) : '？？？'} · ${esc(c.breed)}</h2>
         ${o ? heartsHTML(o.aff) : ''}
         ${state.msg ? `<div class="result-line ${state.ok ? 'ok' : 'ng'}">${state.msg}</div><p>${state.sub || ''}</p>` : `<p>${intro}</p>`}
+        ${!state.done && !state.busy ? `<p>本次来访还可喂 ${MAX_FEED_ATTEMPTS - v.attempts} 次</p>` : ''}
         ${state.done ? `<div class="btn-row" style="grid-template-columns:1fr"><button class="btn pbox pbtn primary" data-close>${state.ok ? '好耶！' : '知道了'}</button></div>` :
           state.busy ? '' : `<div class="feed-row">${Object.keys(ITEMS).map(k => `<button class="pbox pbtn" data-feed="${k}" ${pet.items[k] ? '' : 'disabled'}>${Room.icon(k, 3)}${ITEMS[k].name} ×${pet.items[k] || 0}<small>成功率 ${Math.round(tameChance(c.id, k) * 100)}%</small></button>`).join('')}</div>
           ${gifts.length ? `<div class="gift-feed"><small>特别礼物 · 成功率 ${Math.round(tameChance(c.id, 'g:') * 100)}%</small><div>${gifts.map(g => `<button class="pbox pbtn" data-feed="g:${g}" title="${esc(giftName(g))}">${Room.icon(g, 2)}×${pet.gifts[g]}</button>`).join('')}</div></div>` : ''}
@@ -1035,20 +1038,25 @@
     render();
     document.body.appendChild(wrap);
     wrap.addEventListener('click', e => {
+      if (v.feeding) return;
       if (e.target === wrap || e.target.closest('[data-close]')) { wrap.remove(); renderVisitor(); return; }
       const f = e.target.closest('[data-feed]');
-      if (!f) return;
+      if (!f || session !== s || s.visitor !== v || v.attempts >= MAX_FEED_ATTEMPTS) return;
       const k = f.dataset.feed, isGift = k.startsWith('g:'), gid = k.slice(2);
       if (isGift ? !pet.gifts[gid] : !pet.items[k]) return;
+      v.attempts++;
+      v.feeding = true;
       if (isGift) pet.gifts[gid]--; else pet.items[k]--;
       savePet(); refreshItems();
       render({ thrown: isGift ? gid : k, busy: true });
       setTimeout(() => render({ mood: 'eat', busy: true }), 500);
       setTimeout(() => {
+        v.feeding = false;
+        if (session !== s || s.visitor !== v) return;
         const ok = Math.random() < tameChance(c.id, k);
         if (ok) {
           const res = tameCat(c.id);
-          session.tamed.push(c.id); session.visitor = null; session.sinceVisitor = 0;
+          s.tamed.push(c.id); s.visitor = null; s.sinceVisitor = 0;
           fx.win();
           const g = GIFTS[c.id];
           const info = {
@@ -1056,34 +1064,42 @@
             heart: ['亲密度 +1', `${c.name} 更喜欢你了（${pet.cats[c.id].aff}/${MAX_HEARTS}）${pet.cats[c.id].aff === MAX_HEARTS ? '，满啦！' : ''}`],
             gift: [`${c.name} 送了你礼物！`, `${Room.icon(g[0], 3)}<br>获得「${g[1]}」，可以用来驯服其他猫`],
           }[res];
-          if (res === 'gift') session.gifts = (session.gifts || []).concat(g[0]);
+          if (res === 'gift') s.gifts = (s.gifts || []).concat(g[0]);
           render({ mood: 'happy', done: true, ok: true, msg: info[0], sub: info[1] });
           setTimeout(() => { const st = wrap.querySelector('.stage'); if (st) burst(st, ['#ef5b6e', '#f6c945', '#ef7f98']); }, 50);
-        } else if (Math.random() < 0.5) {
+        } else if (v.attempts < MAX_FEED_ATTEMPTS) {
           fx.fail();
-          render({ mood: 'normal', ok: false, msg: '还想再吃一点…', sub: `它还在犹豫，再喂一次试试？` });
-          setTimeout(() => render({ mood: 'normal' }), 1200);
+          render({ mood: 'normal', msg: '它还在犹豫…', sub: '可以再喂一次。' });
         } else {
-          session.visitor = null; session.sinceVisitor = 0;
+          s.visitor = null; s.sinceVisitor = 0;
           fx.fail();
-          render({ mood: 'sad', done: true, ok: false, msg: '吃完就跑了…', sub: '下次带更好的零食吧' });
+          render({ mood: 'sad', done: true, msg: '它吃完就跑了…', sub: '等下次来访再试吧。' });
         }
+        renderVisitor();
       }, 1300);
     });
   }
 
   // ================================================================ 结果
+  function roundFood(questionCount) {
+    if (questionCount < 10) return null;
+    if (questionCount < 20) return 'snack';
+    const roll = Math.random();
+    if (questionCount >= 50) return roll < 0.05 ? 'stick' : roll < 0.85 ? 'dry' : 'snack';
+    return roll < (questionCount >= 30 ? 0.30 : 0.15) ? 'dry' : 'snack';
+  }
+
   function finishRound() {
     const s = session;
     if (s.finished) return;
     s.finished = true;
     stats.rounds++;
-    const pct = s.correct / s.firstTotal;
-    const extra = { snack: 0, dry: 0, coin: 5 };
-    if (pct >= 0.8) extra.snack++;
-    if (s.correct === s.firstTotal && s.firstTotal >= 5) { extra.dry++; extra.coin += 10; stats.perfect++; }
+    const extra = { coin: 5 };
+    if (s.correct === s.firstTotal && s.firstTotal >= 5) { extra.coin += 10; stats.perfect++; }
+    const food = roundFood(s.firstTotal);
+    if (food) { extra[food] = 1; s.loot[food]++; }
     gainItems(extra);
-    s.loot.snack += extra.snack; s.loot.dry += extra.dry; s.loot.coin += extra.coin;
+    s.loot.coin += extra.coin;
     saveProgress();
   }
   function viewResult() {
@@ -1163,7 +1179,7 @@
   }
 
   // ================================================================ 商店
-  const FOOD_PRICE = { stick: 8, snack: 15, dry: 40 };
+  const FOOD_PRICE = { snack: 15, dry: 40, stick: 80 };
   let shopTab = 'floor';
   function spend(price) {
     if (pet.coins < price) { toast(`金币不够，还差 ${price - pet.coins}，多答几题吧`); fx.fail(); return false; }
@@ -1186,7 +1202,7 @@
       ${roomHTML({ id: 'shop-room' })}
       <div class="seg shop-tabs">${tabs.map(([k, l]) => `<button class="${shopTab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>
       <div class="shop-list">${shopTab === 'house' ? houses : shopTab === 'food' ? food : furnList(shopTab)}</div>
-      <div class="footer-note">${shopTab === 'house' ? '每间小屋的家具分开摆，搬家后在首页点「布置」' : shopTab === 'food' ? '零食用来驯服来访的猫 · 满亲密度的猫会送特别礼物' : '买到的家具会直接摆进当前小屋，在首页点「布置」拖动位置'}<br>答对一题 +2 金币 · 每轮 +5 · 满分再 +10 · 每日礼物 +20</div>`;
+      <div class="footer-note">${shopTab === 'house' ? '每间小屋的家具分开摆，搬家后在首页点「布置」' : shopTab === 'food' ? '零食用来驯服来访的猫 · 满亲密度的猫会送特别礼物' : '买到的家具会直接摆进当前小屋，在首页点「布置」拖动位置'}<br>首次答对 +2 金币 · 每连对 5 题额外 +5 · 每轮 +5 · 满分再 +10 · 每日礼物 +20</div>`;
     $app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { shopTab = b.dataset.tab; viewShop(); });
     $app.querySelectorAll('[data-buy]').forEach(b => b.onclick = () => {
       const id = b.dataset.buy, f = Room.FURN[id];
@@ -1262,10 +1278,10 @@
         title: '欢迎来到刷题本', text: '一边刷题，一边养一屋子的猫。<br>花 30 秒看看怎么玩吧！' },
       { art: `<div class="tut-q pbox"><div class="stem"><ruby>諦<rt>あきら</rt></ruby>める</div>
           <div class="opts"><i>A 坚持</i><i class="ok">B 放弃</i><i>C 期待</i><i>D 着急</i></div></div>`,
-        title: '① 开始学习', text: '点首页的「开始学习」选一个题库。<br>每题四选一，汉字上都标着读音。<br>答对能拿到 <b>猫条</b> 和 <b>金币</b>。' },
+        title: '① 开始学习', text: '点首页的「开始学习」选一个题库。<br>每题四选一，汉字上都标着读音。<br>答对和连对都能赚 <b>金币</b>。<br>完成至少 10 题的一轮练习，可获得一份猫零食。' },
       { art: `<div class="tut-visit"><div class="cat">${catSVG('mike', 'front')}<span class="mark">!</span></div>
           <div class="side">${Room.icon('stick', 3)}${Room.icon('snack', 3)}${Room.icon('dry', 3)}</div>${heartsHTML(3)}</div>`,
-        title: '② 猫咪来访', text: '答题时，右上角偶尔会有猫来看你。<br>点它、喂零食，就有机会带回家。<br>同一只猫再驯服会加亲密度，满 5 格还会送你礼物。' },
+        title: '② 猫咪来访', text: '答题时，右上角偶尔会有猫来看你。<br>点它、喂零食，就有机会带回家。<br>每次来访最多喂两次，成功后它就会离开答题区。<br>同一只猫再驯服会加亲密度，满 5 格还会送你礼物。' },
       { art: miniRoom,
         title: '③ 布置小屋', text: '用金币在「商店」买家具和新小屋，点「布置」拖动摆放。<br>小屋里的猫会自己走动、睡觉，可以摸摸，也可以拎起来。' },
       { art: `<div class="tut-hero">${Room.icon('gift', 6)}</div>`,
