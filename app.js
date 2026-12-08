@@ -45,12 +45,7 @@
   const RELEASE_NOTES = [
     {
       version: '2026.12.1',
-      changes: [
-        '可以在「我的题库」导入 JSON 并选择朗读语言，题库和进度可一起备份。',
-        '移除「专项训练」入口，题库卡片只显示题数和掌握百分比。',
-        '新增《Smooth Lovin》背景音乐，可在设置里开关，默认关闭。',
-        '新手教程补充导入和朗读说明，设置新增更新日志。',
-      ],
+      changes: ['新增更新日志'],
     },
   ];
   const APP_VERSION = RELEASE_NOTES[0].version;
