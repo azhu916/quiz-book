@@ -41,7 +41,7 @@
   const saveProgress = () => { LS.set('kb.progress', progress); LS.set('kb.days', days); LS.set('kb.stats', stats); };
   const savePet = () => LS.set('kb.pet', pet);
 
-  const APP_VERSION = '2026.12.08-10';  // 每次发布改一下，设置页底部会显示
+  const APP_VERSION = '2026.12.08-11';  // 每次发布改一下，设置页底部会显示
   const DAY = 86400000;
   const INTERVALS = [0, 1, 2, 4, 8, 16, 32].map(d => d * DAY);
   const MASTERED_BOX = 4;
@@ -849,7 +849,7 @@
     return `<button class="deck-card pbox pbtn" style="${accentStyle(d)}" data-deck="${esc(d.id)}">
       <div class="badge">${esc(d.icon || '本')}</div>
       <div class="meta"><div class="name">${esc(d.title)}</div>
-        <div class="desc">${s.total} 题 · 掌握 ${pct}%${d.description ? ' · ' + esc(d.description) : ''}</div>
+        <div class="desc">${s.total} 题 · 掌握 ${pct}%</div>
         <div class="pbar"><i style="width:${pct}%"></i></div></div>
       <span class="due ${s.due ? '' : 'ok'}">${dueTxt}</span></button>`;
   }
