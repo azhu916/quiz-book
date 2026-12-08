@@ -41,7 +41,7 @@
   const saveProgress = () => { LS.set('kb.progress', progress); LS.set('kb.days', days); LS.set('kb.stats', stats); };
   const savePet = () => LS.set('kb.pet', pet);
 
-  const APP_VERSION = '2026.12.08-11';  // 每次发布改一下，设置页底部会显示
+  const APP_VERSION = '2026.12.08-12';  // 每次发布改一下，设置页底部会显示
   const DAY = 86400000;
   const INTERVALS = [0, 1, 2, 4, 8, 16, 32].map(d => d * DAY);
   const MASTERED_BOX = 4;
@@ -1342,7 +1342,7 @@
       { art: `<div class="tut-q pbox"><div class="stem">JSON</div></div>`,
         title: '② 导入自己的题库', text: '在「设置 → 下载题库模板」保存 JSON 模板，按示例填写题目。<br>回到「开始学习 → 我的题库」，先选朗读语言，再点「导入题库」选择文件。<br>导入成功后会直接打开题库。' },
       { art: `<div class="tut-q pbox"><div class="stem">Hello <span class="icon-btn">${ICON.sound}</span></div></div>`,
-        title: '③ 听题目朗读', text: '导入英语或西班牙语题库时，直接选对应语言。<br>四选一题答完后，点喇叭就能听题干。英语和西班牙语需要设备有对应语音。<br>已有题库可以选好语言后重新导入原文件，确认替换。' },
+        title: '③ 听题目朗读', text: '导入其他语言的题库时，从列表中选择对应语言。<br>四选一题答完后，点喇叭就能听题干。系统朗读需要设备有对应语音。<br>已有题库可以选好语言后重新导入原文件，确认替换。' },
       { art: `<div class="tut-visit"><div class="cat">${catSVG('mike', 'front')}<span class="mark">!</span></div>
           <div class="side">${Room.icon('stick', 3)}${Room.icon('snack', 3)}${Room.icon('dry', 3)}</div>${heartsHTML(3)}</div>`,
         title: '④ 猫咪来访', text: '答题时，右上角偶尔会有猫来看你。<br>点它、喂零食，就有机会带回家。<br>每次来访最多喂两次，成功后它就会离开答题区。<br>同一只猫再驯服会加亲密度，满 5 格还会送你礼物。' },
