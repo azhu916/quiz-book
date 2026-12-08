@@ -41,7 +41,7 @@
   const saveProgress = () => { LS.set('kb.progress', progress); LS.set('kb.days', days); LS.set('kb.stats', stats); };
   const savePet = () => LS.set('kb.pet', pet);
 
-  const APP_VERSION = '2026.12.08-8';  // 每次发布改一下，设置页底部会显示
+  const APP_VERSION = '2026.12.08-9';  // 每次发布改一下，设置页底部会显示
   const DAY = 86400000;
   const INTERVALS = [0, 1, 2, 4, 8, 16, 32].map(d => d * DAY);
   const MASTERED_BOX = 4;
@@ -1343,14 +1343,18 @@
         title: '欢迎来到刷题本', text: '一边刷题，一边养一屋子的猫。<br>花 30 秒看看怎么玩吧！' },
       { art: `<div class="tut-q pbox"><div class="stem"><ruby>諦<rt>あきら</rt></ruby>める</div>
           <div class="opts"><i>A 坚持</i><i class="ok">B 放弃</i><i>C 期待</i><i>D 着急</i></div></div>`,
-        title: '① 开始学习', text: '点首页的「开始学习」选一个题库。<br>每题四选一，汉字上都标着读音。<br>答对和连对都能赚 <b>金币</b>。<br>完成至少 10 题的一轮练习，可获得一份猫零食。' },
+        title: '① 开始学习', text: '点首页的「开始学习」选一个题库。<br>每题四选一，日语题可显示假名注音。<br>答对和连对都能赚 <b>金币</b>。<br>完成至少 10 题的一轮练习，可获得一份猫零食。' },
+      { art: `<div class="tut-q pbox"><div class="stem">JSON</div></div>`,
+        title: '② 导入自己的题库', text: '在「设置 → 下载题库模板」保存 JSON 模板，按示例填写题目。<br>回到「开始学习 → 我的题库」，先选朗读语言，再点「导入题库」选择文件。<br>导入成功后会直接打开题库。' },
+      { art: `<div class="tut-q pbox"><div class="stem">Hello <span class="icon-btn">${ICON.sound}</span></div></div>`,
+        title: '③ 听题目朗读', text: '导入英语或西班牙语题库时，直接选对应语言。<br>四选一题答完后，点喇叭就能听题干。英语和西班牙语需要设备有对应语音。<br>已有题库可以选好语言后重新导入原文件，确认替换。' },
       { art: `<div class="tut-visit"><div class="cat">${catSVG('mike', 'front')}<span class="mark">!</span></div>
           <div class="side">${Room.icon('stick', 3)}${Room.icon('snack', 3)}${Room.icon('dry', 3)}</div>${heartsHTML(3)}</div>`,
-        title: '② 猫咪来访', text: '答题时，右上角偶尔会有猫来看你。<br>点它、喂零食，就有机会带回家。<br>每次来访最多喂两次，成功后它就会离开答题区。<br>同一只猫再驯服会加亲密度，满 5 格还会送你礼物。' },
+        title: '④ 猫咪来访', text: '答题时，右上角偶尔会有猫来看你。<br>点它、喂零食，就有机会带回家。<br>每次来访最多喂两次，成功后它就会离开答题区。<br>同一只猫再驯服会加亲密度，满 5 格还会送你礼物。' },
       { art: miniRoom,
-        title: '③ 布置小屋', text: '用金币在「商店」买家具和新小屋，点「布置」拖动摆放。<br>小屋里的猫会自己走动、睡觉，可以摸摸，也可以拎起来。' },
+        title: '⑤ 布置小屋', text: '用金币在「商店」买家具和新小屋，点「布置」拖动摆放。<br>小屋里的猫会自己走动、睡觉，可以摸摸，也可以拎起来。' },
       { art: `<div class="tut-hero">${Room.icon('gift', 6)}</div>`,
-        title: '每天都来看看', text: '首页每天有一份 <b>每日礼物</b>。<br>进度只保存在这台手机上，记得偶尔去「设置」导出备份。' },
+        title: '每天都来看看', text: '首页每天有一份 <b>每日礼物</b>。<br>答题进度和自建题库保存在当前浏览器。<br>换设备时，在「设置」导出进度备份，再到新设备导入。' },
     ];
   }
   function showTutorial() {
