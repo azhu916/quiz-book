@@ -41,7 +41,7 @@
   const saveProgress = () => { LS.set('kb.progress', progress); LS.set('kb.days', days); LS.set('kb.stats', stats); };
   const savePet = () => LS.set('kb.pet', pet);
 
-  const APP_VERSION = '2026.12.08-6';  // 每次发布改一下，设置页底部会显示
+  const APP_VERSION = '2026.12.08-7';  // 每次发布改一下，设置页底部会显示
   const DAY = 86400000;
   const INTERVALS = [0, 1, 2, 4, 8, 16, 32].map(d => d * DAY);
   const MASTERED_BOX = 4;
@@ -313,7 +313,10 @@
 
   // ================================================================ 题库数据
   let catalog = { general: [], special: [] };
-  const deckById = {};
+  const deckById = Object.create(null);
+  const LOCAL_DECKS_KEY = 'kb.localDecks';
+  let localDecks = LS.get(LOCAL_DECKS_KEY, []);
+  catalog.local = [];
   let allVocab = [];
   async function loadData() {
     const res = await fetch('decks/index.json', { cache: 'no-cache' });
@@ -333,9 +336,24 @@
       catalog[group] = decks.filter(Boolean);
       catalog[group].forEach(d => { deckById[d.id] = d; });
     }
-    allVocab = Object.values(deckById).flatMap(d => d.vocab || []);
+    registerLocalDecks();
   }
-  const allDecks = () => [...catalog.general, ...catalog.special];
+
+  function registerLocalDecks() {
+    catalog.local.forEach(d => delete deckById[d.id]);
+    catalog.local = localDecks.map(d => ({ ...d, id: 'local:' + d.id, group: 'local' }));
+    catalog.local.forEach(d => { deckById[d.id] = d; });
+    allVocab = allDecks().flatMap(d => d.vocab || []);
+  }
+
+  function saveLocalDecks(decks) {
+    try { localStorage.setItem(LOCAL_DECKS_KEY, JSON.stringify(decks)); }
+    catch { throw new Error('浏览器无法保存题库，可能是存储空间不足'); }
+    localDecks = decks;
+    registerLocalDecks();
+  }
+
+  const allDecks = () => [...catalog.general, ...catalog.special, ...catalog.local];
 
   const VOCAB_MODES = {
     jp2zh: { kind: '看词选义', prompt: '选择正确的中文意思' },
@@ -818,10 +836,18 @@
         </div>
         <h3>通用题库</h3>
         <div class="deck-list">${catalog.general.map(deckCard).join('') || '<div class="empty">还没有通用题库</div>'}</div>
+        <h3>我的题库</h3>
+        <div class="deck-list">
+          ${catalog.local.map(deckCard).join('')}
+          <button class="deck-card pbox pbtn" data-import-deck><div class="badge">＋</div>
+            <div class="meta"><div class="name">导入题库</div><div class="desc">选择本地 JSON 文件</div></div></button>
+          <input type="file" accept=".json,application/json" data-deck-file hidden>
+        </div>
         <h3>专项训练</h3>
         <div class="deck-list">${catalog.special.map(deckCard).join('') || '<div class="empty">还没有专项题库</div>'}</div>
       </div></div>`;
     document.body.appendChild(wrap);
+    bindDeckImport(wrap);
     wrap.addEventListener('click', e => {
       if (e.target === wrap) return closeSheet();
       const dk = e.target.closest('[data-deck]');
@@ -844,7 +870,7 @@
       <div style="${accentStyle(d)}">
         <div class="deck-head">
           <div class="badge pbox">${esc(d.icon || '本')}</div>
-          <span class="tag ${d.group === 'special' ? 'exam' : ''}">${d.group === 'special' ? '专项训练' : '通用题库'}</span>
+          <span class="tag ${d.group === 'special' ? 'exam' : ''}">${d.group === 'local' ? '我的题库' : d.group === 'special' ? '专项训练' : '通用题库'}</span>
           <h1>${esc(d.title)}</h1>${d.description ? `<p>${esc(d.description)}</p>` : ''}
         </div>
         <div class="master pbox"><div class="row"><span>掌握程度</span><b>${pct}%</b></div>${segBar(pct)}</div>
@@ -1318,14 +1344,105 @@
   function seg(name, opts) {
     return `<div class="seg" data-set="${name}">${opts.map(([v, l]) => `<button data-v="${v}" class="${String(settings[name]) === String(v) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
   }
-  function exportBackup() {
-    const data = { app: 'quiz-book', v: 2, at: new Date().toISOString(), settings, progress, days, stats, pet };
+  // 导入文件沿用仓库题库格式，只保存答题功能使用的字段。
+  function validateLocalDeck(d) {
+    const isText = v => typeof v === 'string' && v.trim().length > 0;
+    const isObject = v => v && typeof v === 'object' && !Array.isArray(v);
+    if (!isObject(d) || !isText(d.id) || !/^[a-z0-9][a-z0-9-]*$/.test(d.id) || !isText(d.title)) {
+      throw new Error('请提供题库名称 title 和题库 ID（只用小写字母、数字和连字符）');
+    }
+    const { vocab = [], questions = [] } = d;
+    if (!Array.isArray(vocab) || !Array.isArray(questions) || (!vocab.length && !questions.length)) {
+      throw new Error('请在 vocab 或 questions 数组里至少填写一项');
+    }
+    if (vocab.length && vocab.length < 4) throw new Error('词汇题至少需要 4 个词，才能生成四选一');
+    const words = new Set(), meanings = new Set();
+    const cleanVocab = vocab.map((v, i) => {
+      if (!isObject(v) || !isText(v.jp) || !isText(v.zh)) throw new Error(`第 ${i + 1} 个单词需要 jp 和 zh`);
+      const jp = v.jp.trim(), zh = v.zh.trim();
+      const kana = isText(v.kana) ? v.kana.trim() : '';
+      if ((KANJI.test(plain(jp)) && !kana && !/\{[^|{}]+\|[^{}]+\}/.test(jp)) || KANJI.test(kana)) {
+        throw new Error(`第 ${i + 1} 个单词的 kana 需要填写假名读音`);
+      }
+      if (words.has(plain(jp)) || meanings.has(zh)) throw new Error(`第 ${i + 1} 个单词的日语或中文释义重复`);
+      words.add(plain(jp)); meanings.add(zh);
+      return { jp, kana, zh, note: isText(v.note) ? v.note : '' };
+    });
+    const modes = d.vocabModes ?? Object.keys(VOCAB_MODES);
+    if (!Array.isArray(modes) || !modes.length || modes.some(m => typeof m !== 'string' || !Object.hasOwn(VOCAB_MODES, m))) {
+      throw new Error('vocabModes 只支持 jp2zh、zh2jp 和 reading');
+    }
+    if (vocab.length && !questions.length && modes.every(m => m === 'reading') &&
+        !cleanVocab.some(v => KANJI.test(plain(v.jp)) && (v.kana || v.jp.includes('{')))) {
+      throw new Error('选读音模式至少需要一个带读音的汉字词');
+    }
+    const ids = new Set();
+    const cleanQuestions = questions.map((q, i) => {
+      const fail = message => { throw new Error(`第 ${i + 1} 道选择题${message}`); };
+      if (!isObject(q) || !isText(q.q) || !Array.isArray(q.options) || q.options.length !== 4 || !q.options.every(isText) ||
+          new Set(q.options.map(o => plain(o).trim())).size !== 4) fail('需要题干和 4 个不同选项');
+      const answer = Number.isInteger(q.answer) ? q.answer : q.options.indexOf(q.answer);
+      if (answer < 0 || answer >= 4) fail('的 answer 应填写正确选项下标（0–3）或选项原文');
+      const id = isText(q.id) ? q.id.trim() : hash(q.q + '|' + q.options.join('|'));
+      if (ids.has(id)) fail('的 ID 或题目内容重复');
+      ids.add(id);
+      return { id, q: q.q, options: q.options, answer, explain: isText(q.explain) ? q.explain : '',
+        kind: isText(q.kind) ? q.kind : '', prompt: isText(q.prompt) ? q.prompt : '', shuffle: q.shuffle !== false };
+    });
+    return { id: d.id, title: d.title.trim(), description: isText(d.description) ? d.description : '',
+      icon: isText(d.icon) ? d.icon : '本', color: Object.hasOwn(ACCENTS, d.color) ? d.color : 'ai',
+      vocabModes: [...new Set(modes)], vocab: cleanVocab, questions: cleanQuestions };
+  }
+
+  function bindDeckImport(root) {
+    const button = root.querySelector('[data-import-deck]');
+    const input = root.querySelector('[data-deck-file]');
+    button.onclick = () => input.click();
+    input.onchange = async () => {
+      const file = input.files[0];
+      input.value = '';
+      if (!file) return;
+      button.disabled = true;
+      try {
+        let data;
+        const content = (await file.text()).replace(/^\uFEFF/, '');
+        try { data = JSON.parse(content); }
+        catch { throw new Error('文件不是有效的 JSON，请参考题库模板'); }
+        if (data?.app === 'quiz-book') throw new Error('这是进度备份，请用「设置 → 导入备份」');
+        const deck = validateLocalDeck(data);
+        if (localDecks.some(d => d.id === deck.id) &&
+            !(await askConfirm(`替换「${deck.title}」？`, '同 ID 的本地题库会被替换，题目 ID 相同的练习记录会保留。', '替换'))) return;
+        saveLocalDecks([...localDecks.filter(d => d.id !== deck.id), deck]);
+        closeSheet();
+        const target = '#/deck/' + encodeURIComponent('local:' + deck.id);
+        if (location.hash === target) route(); else location.hash = target;
+        toast(`已导入「${deck.title}」`);
+      } catch (e) { toast('导入失败：' + e.message); }
+      finally { button.disabled = false; }
+    };
+  }
+
+  function exportDeckTemplate() {
+    downloadJSON({
+      id: 'my-practice', title: '我的练习',
+      questions: [{
+        q: '日本的首都是哪里？', options: ['东京', '大阪', '名古屋', '京都'], answer: 0,
+        explain: '东京是日本的首都。',
+      }],
+    }, '刷题本题库模板.json');
+  }
+
+  function downloadJSON(data, filename) {
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `刷题本备份-${todayKey()}.json`;
+    a.download = filename;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+  function exportBackup() {
+    const data = { app: 'quiz-book', v: 3, at: new Date().toISOString(), settings, progress, days, stats, pet, localDecks };
+    downloadJSON(data, `刷题本备份-${todayKey()}.json`);
     LS.set('kb.backupAt', Date.now());
     toast('备份文件已导出，请保存好');
   }
@@ -1335,7 +1452,15 @@
       try {
         const d = JSON.parse(r.result);
         if (d.app !== 'quiz-book' || !d.progress) throw new Error('不是刷题本的备份文件');
-        if (!(await askConfirm(`导入 ${String(d.at || '').slice(0, 10)} 的备份？`, '当前设备上的进度会被覆盖。', '导入'))) return;
+        let decks;
+        if (d.localDecks !== undefined) {
+          if (!Array.isArray(d.localDecks)) throw new Error('备份中的本地题库格式不正确');
+          decks = d.localDecks.map(validateLocalDeck);
+          if (new Set(decks.map(deck => deck.id)).size !== decks.length) throw new Error('备份中的题库 ID 重复');
+        }
+        if (!(await askConfirm(`导入 ${String(d.at || '').slice(0, 10)} 的备份？`,
+          decks ? '当前设备上的进度和本地题库会被覆盖。' : '当前设备上的进度会被覆盖。', '导入'))) return;
+        if (decks) saveLocalDecks(decks);
         settings = Object.assign({}, DEFAULT_SETTINGS, d.settings || {});
         progress = d.progress || {}; days = d.days || {};
         stats = Object.assign({ correct: 0, answered: 0, seconds: 0, rounds: 0, perfect: 0 }, d.stats || {});
@@ -1364,7 +1489,12 @@
           <button class="set-row pbtn" data-tutorial><div class="l">新手教程<small>再看一遍怎么玩</small></div>▶</button>
         </div>
         <div class="set-group pbox">
-          <button class="set-row pbtn" data-export><div class="l">导出进度备份<small>${last ? '上次备份：' + todayKey(new Date(last)) : '还没有备份过'} · 包括答题记录、道具和猫咪</small></div>▶</button>
+          <button class="set-row pbtn" data-import-deck><div class="l">导入题库<small>选取 JSON 文件，题库只保存在当前浏览器</small></div>▶</button>
+          <input type="file" accept=".json,application/json" data-deck-file hidden>
+          <button class="set-row pbtn" data-deck-template><div class="l">下载题库模板<small>按模板填写题目和正确答案</small></div>▶</button>
+        </div>
+        <div class="set-group pbox">
+          <button class="set-row pbtn" data-export><div class="l">导出进度备份<small>${last ? '上次备份：' + todayKey(new Date(last)) : '还没有备份过'} · 包括答题记录、本地题库、道具和猫咪</small></div>▶</button>
           <label class="set-row pbtn" style="cursor:pointer"><div class="l">导入备份<small>换手机或清了浏览器数据后用</small></div>▶<input type="file" accept=".json,application/json" data-import hidden></label>
         </div>
         <div class="set-group pbox">
@@ -1378,6 +1508,8 @@
       if (k === 'roundSize') v = +v; if (['autoSpeak', 'sfx', 'haptics'].includes(k)) v = v === 'true';
       settings[k] = v; saveSettings(); viewSettings(); if (k === 'sound') setTimeout(fx.correct, 30);
     }));
+    bindDeckImport($app);
+    $app.querySelector('[data-deck-template]').onclick = exportDeckTemplate;
     $app.querySelector('[data-export]').onclick = exportBackup;
     $app.querySelector('[data-import]').onchange = e => e.target.files[0] && importBackup(e.target.files[0]);
     // 清掉离线缓存再重新加载；进度存在 localStorage，不受影响
@@ -1431,7 +1563,9 @@
   (async () => {
     $app.innerHTML = '<div class="loading">加载中…</div>';
     try {
-      await loadData(); route();
+      try { await loadData(); }
+      catch (e) { console.warn('内置题库加载失败', e); registerLocalDecks(); toast('暂时无法加载内置题库，仍可使用本地题库'); }
+      route();
       // 新用户第一次打开：弹出新手教程（老用户已有进度就不打扰）
       if (!LS.get('kb.tutorial', 0)) { if (Object.keys(progress).length || stats.answered) LS.set('kb.tutorial', 1); else setTimeout(showTutorial, 400); }
     }
