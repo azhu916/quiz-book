@@ -11,7 +11,7 @@
     get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
   };
-  const DEFAULT_SETTINGS = { furigana: 'always', autoSpeak: false, roundSize: 20, sfx: true, haptics: true, sound: 'soft' };
+  const DEFAULT_SETTINGS = { furigana: 'always', autoSpeak: false, roundSize: 20, sfx: true, haptics: true, sound: 'soft', backgroundMusic: false };
   let settings = Object.assign({}, DEFAULT_SETTINGS, LS.get('kb.settings', {}));
   let progress = LS.get('kb.progress', {});   // 题目 key -> {b 盒子, d 到期, c 对, w 错, t}
   let days = LS.get('kb.days', {});           // 日期 -> 答题数
@@ -41,7 +41,7 @@
   const saveProgress = () => { LS.set('kb.progress', progress); LS.set('kb.days', days); LS.set('kb.stats', stats); };
   const savePet = () => LS.set('kb.pet', pet);
 
-  const APP_VERSION = '2026.12.08-12';  // 每次发布改一下，设置页底部会显示
+  const APP_VERSION = '2026.12.08-13';  // 每次发布改一下，设置页底部会显示
   const DAY = 86400000;
   const INTERVALS = [0, 1, 2, 4, 8, 16, 32].map(d => d * DAY);
   const MASTERED_BOX = 4;
@@ -167,6 +167,32 @@
       }
     }, 1500);
   }
+
+  const BACKGROUND_TRACK = {
+    url: 'https://upload.wikimedia.org/wikipedia/commons/9/99/Smooth_Lovin_%28ISRC_USUAN1700077%29.mp3',
+    source: 'https://commons.wikimedia.org/wiki/File:Smooth_Lovin_(ISRC_USUAN1700077).mp3',
+    license: 'https://creativecommons.org/licenses/by/3.0/',
+  };
+  let backgroundAudio = null;
+
+  function playBackgroundMusic() {
+    if (settings.backgroundMusic !== true || (backgroundAudio && !backgroundAudio.paused)) return;
+    if (!backgroundAudio) {
+      backgroundAudio = new Audio(BACKGROUND_TRACK.url);
+      backgroundAudio.loop = true;
+      backgroundAudio.volume = 0.16;
+      backgroundAudio.addEventListener('error', () => {
+        if (settings.backgroundMusic === true) toast('背景音乐加载失败，请检查网络');
+      });
+    }
+    if (backgroundAudio.error) backgroundAudio.load();
+    backgroundAudio.play().catch(error => {
+      if (settings.backgroundMusic === true && error.name === 'NotAllowedError') toast('请再点一下页面以播放背景音乐');
+    });
+  }
+
+  // 记住开关，重新打开网站后等用户操作再播放。
+  document.addEventListener('click', () => { if (!backgroundAudio) playBackgroundMusic(); });
 
   // ================================================================ 音效 / 震动 / 动效
   const AC = window.AudioContext || window.webkitAudioContext;
@@ -1517,6 +1543,7 @@
         stats = Object.assign({ correct: 0, answered: 0, seconds: 0, rounds: 0, perfect: 0 }, d.stats || {});
         pet = migratePet(d.pet || newPet());
         saveSettings(); saveProgress(); savePet();
+        if (settings.backgroundMusic !== true) backgroundAudio?.pause();
         sim = null;
         toast('导入成功'); viewSettings();
       } catch (e) { toast('导入失败：' + e.message); }
@@ -1531,6 +1558,7 @@
         <div class="set-group pbox">
           <div class="set-row"><div class="l">假名注音<small>汉字上方的平假名读音</small></div>${seg('furigana', [['always', '一直'], ['after', '答后']])}</div>
           <div class="set-row"><div class="l">答题后自动朗读<small>日语可用在线备用语音，英语和西班牙语使用系统语音</small></div>${seg('autoSpeak', [['false', '关'], ['true', '开']])}</div>
+          <div class="set-row"><div class="l">背景音乐<small><a href="${BACKGROUND_TRACK.source}" target="_blank" rel="noopener">Smooth Lovin</a> · Kevin MacLeod · <a href="${BACKGROUND_TRACK.license}" target="_blank" rel="noopener">CC BY 3.0</a></small></div>${seg('backgroundMusic', [['false', '关'], ['true', '开']])}</div>
           <div class="set-row"><div class="l">音效</div>${seg('sfx', [['false', '关'], ['true', '开']])}</div>
           <div class="set-row"><div class="l">音效风格<small>点一下试听</small></div>${seg('sound', Object.entries(SOUND_PACKS).map(([k, v]) => [k, v.name]))}</div>
           <div class="set-row"><div class="l">震动反馈<small>仅部分安卓手机支持</small></div>${seg('haptics', [['false', '关'], ['true', '开']])}</div>
@@ -1557,8 +1585,14 @@
       </div>`;
     $app.querySelectorAll('[data-set]').forEach(g => g.querySelectorAll('button').forEach(b => b.onclick = () => {
       const k = g.dataset.set; let v = b.dataset.v;
-      if (k === 'roundSize') v = +v; if (['autoSpeak', 'sfx', 'haptics'].includes(k)) v = v === 'true';
-      settings[k] = v; saveSettings(); viewSettings(); if (k === 'sound') setTimeout(fx.correct, 30);
+      if (k === 'roundSize') v = +v; if (['autoSpeak', 'sfx', 'haptics', 'backgroundMusic'].includes(k)) v = v === 'true';
+      settings[k] = v;
+      saveSettings();
+      if (k === 'backgroundMusic') {
+        if (v) playBackgroundMusic(); else backgroundAudio?.pause();
+      }
+      viewSettings();
+      if (k === 'sound') setTimeout(fx.correct, 30);
     }));
     bindDeckImport($app);
     $app.querySelector('[data-deck-template]').onclick = exportDeckTemplate;
