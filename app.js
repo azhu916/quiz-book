@@ -43,6 +43,7 @@
 
   // 发布时在数组开头添加本次更新，设置页会显示最新一条的版本号。
   const RELEASE_NOTES = [
+    { version: '2026.12.3', changes: ['首页新增 GitHub 点星入口，更新仓库介绍。'] },
     { version: '2026.12.2', changes: ['新增背景音乐音量滑块。'] },
     {
       version: '2026.12.1',
@@ -747,7 +748,9 @@
         <button class="pbox pbtn" data-go="#/kana"><b class="jp">あ</b>五十音图</button>
       </div>
       ${needBackup ? `<div class="notice">很久没备份进度了，<a data-go="#/settings">去设置里导出一份</a></div>` : ''}
-      <div class="footer-note">点一下小猫可以摸摸它 · 点「布置」可以拖动家具 · 题库共 ${all.reduce((n, d) => n + deckStats(d).total, 0)} 题</div>`;
+      <div class="footer-note">点一下小猫可以摸摸它 · 点「布置」可以拖动家具 · 题库共 ${all.reduce((n, d) => n + deckStats(d).total, 0)} 题<br>
+        <a href="https://github.com/azhu916/quiz-book" target="_blank" rel="noopener noreferrer" style="color:var(--ink-2); display:inline-block; padding:10px 4px">⭐ 去 GitHub 点星</a>
+      </div>`;
     bindRoom();
     $app.querySelector('[data-open-sheet]').onclick = openSheet;
     $app.querySelector('[data-mix]').onclick = () => startSession('__mix', 'smart');
