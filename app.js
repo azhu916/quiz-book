@@ -41,7 +41,19 @@
   const saveProgress = () => { LS.set('kb.progress', progress); LS.set('kb.days', days); LS.set('kb.stats', stats); };
   const savePet = () => LS.set('kb.pet', pet);
 
-  const APP_VERSION = '2026.12.08-13';  // 每次发布改一下，设置页底部会显示
+  // 发布时在数组开头添加本次更新，设置页会显示最新一条的版本号。
+  const RELEASE_NOTES = [
+    {
+      version: '2026.12.1',
+      changes: [
+        '可以在「我的题库」导入 JSON 并选择朗读语言，题库和进度可一起备份。',
+        '移除「专项训练」入口，题库卡片只显示题数和掌握百分比。',
+        '新增《Smooth Lovin》背景音乐，可在设置里开关，默认关闭。',
+        '新手教程补充导入和朗读说明，设置新增更新日志。',
+      ],
+    },
+  ];
+  const APP_VERSION = RELEASE_NOTES[0].version;
   const DAY = 86400000;
   const INTERVALS = [0, 1, 2, 4, 8, 16, 32].map(d => d * DAY);
   const MASTERED_BOX = 4;
@@ -1566,6 +1578,7 @@
         </div>
         <div class="set-group pbox">
           <button class="set-row pbtn" data-tutorial><div class="l">新手教程<small>再看一遍怎么玩</small></div>▶</button>
+          <button class="set-row pbtn" data-go="#/changelog"><div class="l">更新日志<small>当前版本 ${esc(APP_VERSION)}</small></div>▶</button>
         </div>
         <div class="set-group pbox">
           <button class="set-row pbtn" data-import-deck><div class="l">导入题库<small>选取 JSON 文件，题库只保存在当前浏览器</small></div>▶</button>
@@ -1616,6 +1629,20 @@
     };
   }
 
+  function viewChangelog() {
+    $app.innerHTML = `
+      <div class="topbar"><button class="icon-btn pbox pbtn" data-go="#/settings" aria-label="返回设置">${ICON.back}</button><div class="title">更新日志</div></div>
+      <div class="settings">
+        ${RELEASE_NOTES.map(release => `
+          <section class="set-group pbox" aria-label="${esc(release.version)}">
+            <h2 class="set-row">${esc(release.version)}</h2>
+            <ul style="margin:0;padding:0 20px 14px 34px">
+              ${release.changes.map(change => `<li>${esc(change)}</li>`).join('')}
+            </ul>
+          </section>`).join('')}
+      </div>`;
+  }
+
   // ================================================================ 路由
   function route() {
     const h = location.hash || '#/';
@@ -1626,6 +1653,7 @@
     else if (h === '#/quiz') viewQuiz();
     else if (h === '#/result') viewResult();
     else if (h === '#/settings') viewSettings();
+    else if (h === '#/changelog') viewChangelog();
     else if (h === '#/cats') viewCats();
     else if (h === '#/shop') viewShop();
     else if (h.startsWith('#/cat/')) viewCat(h.slice(6));
