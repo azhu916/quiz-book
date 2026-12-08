@@ -19,7 +19,7 @@ const listed = new Set();
 const ids = new Map();
 let totalQ = 0;
 
-for (const group of ['general', 'special']) {
+for (const group of ['general']) {
   if (!Array.isArray(index[group])) { err('decks/index.json', `缺少 "${group}" 数组`); continue; }
   for (const f of index[group]) {
     listed.add(f);
@@ -70,7 +70,7 @@ for (const group of ['general', 'special']) {
   }
 }
 
-for (const g of ['general', 'special']) {
+for (const g of ['general']) {
   const dir = join(root, 'decks', g);
   if (!existsSync(dir)) continue;
   for (const name of readdirSync(dir)) if (name.endsWith('.json') && !listed.has(`decks/${g}/${name}`)) warn(`decks/${g}/${name}`, '没有登记在 decks/index.json，App 里看不到');

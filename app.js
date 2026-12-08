@@ -41,7 +41,7 @@
   const saveProgress = () => { LS.set('kb.progress', progress); LS.set('kb.days', days); LS.set('kb.stats', stats); };
   const savePet = () => LS.set('kb.pet', pet);
 
-  const APP_VERSION = '2026.12.08-9';  // 每次发布改一下，设置页底部会显示
+  const APP_VERSION = '2026.12.08-10';  // 每次发布改一下，设置页底部会显示
   const DAY = 86400000;
   const INTERVALS = [0, 1, 2, 4, 8, 16, 32].map(d => d * DAY);
   const MASTERED_BOX = 4;
@@ -339,30 +339,27 @@
   }
 
   // ================================================================ 题库数据
-  let catalog = { general: [], special: [] };
+  const catalog = { general: [], local: [] };
   const deckById = Object.create(null);
   const LOCAL_DECKS_KEY = 'kb.localDecks';
   let localDecks = LS.get(LOCAL_DECKS_KEY, []);
-  catalog.local = [];
   let allVocab = [];
   async function loadData() {
     const res = await fetch('decks/index.json', { cache: 'no-cache' });
     if (!res.ok) throw new Error('无法读取 decks/index.json');
     const index = await res.json();
-    for (const group of ['general', 'special']) {
-      const files = index[group] || [];
-      const decks = await Promise.all(files.map(async f => {
-        try {
-          const r = await fetch(f, { cache: 'no-cache' });
-          if (!r.ok) throw new Error(r.status);
-          const d = await r.json();
-          d.group = group; d.file = f; d.id = d.id || f.replace(/^.*\/|\.json$/g, '');
-          return d;
-        } catch (e) { console.warn('题库加载失败', f, e); return null; }
-      }));
-      catalog[group] = decks.filter(Boolean);
-      catalog[group].forEach(d => { deckById[d.id] = d; });
-    }
+    const files = index.general || [];
+    const decks = await Promise.all(files.map(async f => {
+      try {
+        const r = await fetch(f, { cache: 'no-cache' });
+        if (!r.ok) throw new Error(r.status);
+        const d = await r.json();
+        d.group = 'general'; d.file = f; d.id = d.id || f.replace(/^.*\/|\.json$/g, '');
+        return d;
+      } catch (e) { console.warn('题库加载失败', f, e); return null; }
+    }));
+    catalog.general = decks.filter(Boolean);
+    catalog.general.forEach(d => { deckById[d.id] = d; });
     registerLocalDecks();
   }
 
@@ -380,7 +377,7 @@
     registerLocalDecks();
   }
 
-  const allDecks = () => [...catalog.general, ...catalog.special, ...catalog.local];
+  const allDecks = () => [...catalog.general, ...catalog.local];
 
   const VOCAB_MODES = {
     jp2zh: { kind: '看词选义', prompt: '选择正确的中文意思' },
@@ -518,7 +515,7 @@
     sound: '<svg viewBox="0 0 9 8" shape-rendering="crispEdges"><path d="M4 0h1v8H4V7H3V6H1V2h2V1h1zM6 2h1v1H6zM6 5h1v1H6zM7 3h1v2H7z" fill="currentColor"/></svg>',
   };
   const ACCENTS = { ai: ['--blue', '--blue-soft'], shu: ['--red', '--red-soft'], matcha: ['--green', '--green-soft'], gold: ['--gold', '--gold-soft'] };
-  const accentStyle = d => { const a = ACCENTS[d.color] || (d.group === 'special' ? ACCENTS.shu : ACCENTS.ai); return `--accent:var(${a[0]});--accent-soft:var(${a[1]})`; };
+  const accentStyle = d => { const a = ACCENTS[d.color] || ACCENTS.ai; return `--accent:var(${a[0]});--accent-soft:var(${a[1]})`; };
   const catSVG = (id, view, opts = {}) => PC.svg(id, view, opts).replace(/ width="\d+" height="\d+"/, '');
 
   // ================================================================ 首页（小屋）
@@ -882,8 +879,6 @@
           ${deckLanguageField()}
           <input type="file" accept=".json,application/json" data-deck-file hidden>
         </div>
-        <h3>专项训练</h3>
-        <div class="deck-list">${catalog.special.map(deckCard).join('') || '<div class="empty">还没有专项题库</div>'}</div>
       </div></div>`;
     document.body.appendChild(wrap);
     bindDeckImport(wrap);
@@ -909,7 +904,7 @@
       <div style="${accentStyle(d)}">
         <div class="deck-head">
           <div class="badge pbox">${esc(d.icon || '本')}</div>
-          <span class="tag ${d.group === 'special' ? 'exam' : ''}">${d.group === 'local' ? '我的题库' : d.group === 'special' ? '专项训练' : '通用题库'}</span>
+          <span "class="tag">${d.group === 'local' ? '我的题库' : '通用题库'}</span>
           <h1>${esc(d.title)}</h1>${d.description ? `<p>${esc(d.description)}</p>` : ''}
         </div>
         <div class="master pbox"><div class="row"><span>掌握程度</span><b>${pct}%</b></div>${segBar(pct)}</div>

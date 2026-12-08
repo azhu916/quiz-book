@@ -8,15 +8,13 @@
 decks/
   index.json            ← 题库清单（新建题库后必须登记在这里）
   general/*.json        ← 通用题库：长期积累的内容
-  special/*.json        ← 专项题库：某次考试 / 某个主题的突击训练
 ```
 
 `decks/index.json`：
 
 ```json
 {
-  "general": ["decks/general/jp-core-vocab.json"],
-  "special": ["decks/special/sports-exam.json"]
+  "general": ["decks/general/jp-core-vocab.json"]
 }
 ```
 
@@ -68,10 +66,10 @@ decks/
 - `kind`（可选）是卡片左上角的小标签；`id`（可选）用于固定进度，不写则按题干内容自动生成。
 - 非日语科目也用这个格式，不需要注音。
 
-## 新建专项题库的步骤
+## 新建内置题库的步骤
 
-1. 在 `decks/special/` 下新建 `xxx.json`（文件名 = id）。
-2. 把路径加进 `decks/index.json` 的 `"special"` 数组。
+1. 在 `decks/general/` 下新建 `xxx.json`（文件名 = id）。
+2. 把路径加进 `decks/index.json` 的 `"general"` 数组。
 3. 运行检查：`node tools/validate.mjs`，无报错再提交。
 
 ## 提交前检查
