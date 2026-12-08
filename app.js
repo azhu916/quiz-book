@@ -43,6 +43,7 @@
 
   // 发布时在数组开头添加本次更新，设置页会显示最新一条的版本号。
   const RELEASE_NOTES = [
+    { version: '2026.12.4', changes: ['修复手机端背景音乐音量滑块不生效的问题。'] },
     { version: '2026.12.3', changes: ['首页新增 GitHub 点星入口，更新仓库介绍。'] },
     { version: '2026.12.2', changes: ['新增背景音乐音量滑块。'] },
     {
@@ -183,7 +184,10 @@
     license: 'https://creativecommons.org/licenses/by/3.0/',
   };
   let backgroundAudio = null;
+  let backgroundContext = null;
   let backgroundGain = null;
+  let backgroundSource = null;
+  let backgroundLoading = false;
 
   function backgroundVolume() {
     const value = settings.backgroundMusicVolume;
@@ -191,41 +195,74 @@
   }
 
   function applyBackgroundVolume() {
-    if (!backgroundAudio) return;
     const volume = backgroundVolume() / 100;
     if (backgroundGain) backgroundGain.gain.value = volume;
-    else backgroundAudio.volume = volume;
+    if (backgroundAudio) backgroundAudio.volume = volume;
+  }
+
+  async function playMobileBackgroundMusic() {
+    try {
+      if (!backgroundContext) {
+        // 移动浏览器可能忽略媒体元素的音量。让音乐从解码到输出都经过 Web Audio。
+        backgroundContext = new AC();
+        backgroundGain = backgroundContext.createGain();
+        backgroundGain.connect(backgroundContext.destination);
+        applyBackgroundVolume();
+      }
+      // 在点击的调用栈内申请恢复音频，再开始异步加载。
+      const context = backgroundContext;
+      if (context.state !== 'running') await context.resume();
+      if (settings.backgroundMusic !== true || backgroundSource || backgroundLoading) return;
+      backgroundLoading = true;
+      try {
+        const response = await fetch(BACKGROUND_TRACK.url);
+        if (!response.ok) throw new Error('无法下载背景音乐');
+        const track = await context.decodeAudioData(await response.arrayBuffer());
+        backgroundSource = context.createBufferSource();
+        backgroundSource.buffer = track;
+        backgroundSource.loop = true;
+        backgroundSource.connect(backgroundGain);
+        backgroundSource.start();
+      } finally {
+        backgroundLoading = false;
+      }
+    } catch {
+      if (settings.backgroundMusic === true) toast('背景音乐无法播放，请检查网络后重新开启');
+    }
   }
 
   function playBackgroundMusic() {
-    if (settings.backgroundMusic !== true || (backgroundAudio && !backgroundAudio.paused)) return;
+    if (settings.backgroundMusic !== true) return;
+    const mobile = navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if (AC && mobile) {
+      void playMobileBackgroundMusic();
+      return;
+    }
+    if (backgroundAudio && !backgroundAudio.paused) return;
     if (!backgroundAudio) {
-      backgroundAudio = new Audio();
+      backgroundAudio = new Audio(BACKGROUND_TRACK.url);
       backgroundAudio.loop = true;
-      // 部分移动浏览器忽略媒体元素的 volume，改用 Web Audio 的增益节点。
-      backgroundAudio.volume = 0.5;
-      if (backgroundAudio.volume !== 0.5 && AC) {
-        ac = ac || new AC();
-        backgroundAudio.crossOrigin = 'anonymous';
-        backgroundGain = ac.createGain();
-        ac.createMediaElementSource(backgroundAudio).connect(backgroundGain);
-        backgroundGain.connect(ac.destination);
-      }
       applyBackgroundVolume();
-      backgroundAudio.src = BACKGROUND_TRACK.url;
       backgroundAudio.addEventListener('error', () => {
         if (settings.backgroundMusic === true) toast('背景音乐加载失败，请检查网络');
       });
     }
-    if (backgroundGain && ac.state === 'suspended') ac.resume().catch(() => {});
     if (backgroundAudio.error) backgroundAudio.load();
     backgroundAudio.play().catch(error => {
       if (settings.backgroundMusic === true && error.name === 'NotAllowedError') toast('请再点一下页面以播放背景音乐');
     });
   }
 
+  function pauseBackgroundMusic() {
+    backgroundAudio?.pause();
+    if (backgroundContext) backgroundContext.suspend().catch(() => {});
+  }
+
   // 记住开关，重新打开网站后等用户操作再播放。
-  document.addEventListener('click', () => { if (!backgroundAudio) playBackgroundMusic(); });
+  document.addEventListener('click', () => {
+    if (!backgroundAudio && (!backgroundContext || backgroundContext.state !== 'running')) playBackgroundMusic();
+  });
 
   // ================================================================ 音效 / 震动 / 动效
   const AC = window.AudioContext || window.webkitAudioContext;
@@ -1578,7 +1615,7 @@
         stats = Object.assign({ correct: 0, answered: 0, seconds: 0, rounds: 0, perfect: 0 }, d.stats || {});
         pet = migratePet(d.pet || newPet());
         saveSettings(); saveProgress(); savePet();
-        if (settings.backgroundMusic !== true) backgroundAudio?.pause();
+        if (settings.backgroundMusic !== true) pauseBackgroundMusic();
         applyBackgroundVolume();
         sim = null;
         toast('导入成功'); viewSettings();
@@ -1631,7 +1668,7 @@
       settings[k] = v;
       saveSettings();
       if (k === 'backgroundMusic') {
-        if (v) playBackgroundMusic(); else backgroundAudio?.pause();
+        if (v) playBackgroundMusic(); else pauseBackgroundMusic();
       }
       viewSettings();
       if (k === 'sound') setTimeout(fx.correct, 30);
