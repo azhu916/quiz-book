@@ -41,7 +41,7 @@
   const saveProgress = () => { LS.set('kb.progress', progress); LS.set('kb.days', days); LS.set('kb.stats', stats); };
   const savePet = () => LS.set('kb.pet', pet);
 
-  const APP_VERSION = '2026.12.08-7';  // 每次发布改一下，设置页底部会显示
+  const APP_VERSION = '2026.12.08-8';  // 每次发布改一下，设置页底部会显示
   const DAY = 86400000;
   const INTERVALS = [0, 1, 2, 4, 8, 16, 32].map(d => d * DAY);
   const MASTERED_BOX = 4;
@@ -89,13 +89,22 @@
 
   // ================================================================ 朗读
   const hasSynth = 'speechSynthesis' in window;
-  let jaVoice = null;
-  function pickVoice() {
-    if (!hasSynth) return;
-    const vs = speechSynthesis.getVoices().filter(v => /^ja/i.test(v.lang));
-    jaVoice = vs.find(v => /google|kyoko|nanami|haruka|otoya/i.test(v.name)) || vs[0] || null;
+  const SPEECH_LANGUAGES = {
+    auto: '自动',
+    'ja-JP': '日语',
+    'en-US': '英语',
+    'es-ES': '西班牙语',
+    off: '关闭',
+  };
+
+  function pickVoice(voices, language) {
+    const prefix = language.split('-')[0].toLowerCase();
+    const matching = voices.filter(v => v.lang.toLowerCase().split(/[-_]/)[0] === prefix);
+    if (language === 'ja-JP') {
+      return matching.find(v => /google|kyoko|nanami|haruka|otoya/i.test(v.name)) || matching[0];
+    }
+    return matching.find(v => v.lang.toLowerCase() === language.toLowerCase()) || matching[0];
   }
-  if (hasSynth) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
   const ONLINE_TTS = [
     t => `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(t)}&le=jap`,
     t => `https://translate.google.com/translate_tts?ie=UTF-8&tl=ja&client=tw-ob&q=${encodeURIComponent(t)}`,
@@ -122,23 +131,41 @@
     const p = audio.play();
     if (p && p.catch) p.catch(e => { if (e && e.name === 'NotAllowedError') { setBusy(btn, false); toast('请再点一次朗读'); } else playOnline(text, btn, token, i + 1); });
   }
-  // 优先系统日语语音；没有日语语音时（很多安卓机、Windows）改用在线发音
-  function speak(text, btn) {
+  function speak(text, btn, language = 'ja-JP') {
     if (!text) return;
     stopSpeech();
     const token = speakToken;
     setBusy(btn, true);
+    let fallbackStarted = false;
+    const fallback = () => {
+      if (token !== speakToken || fallbackStarted) return;
+      fallbackStarted = true;
+      if (language === 'ja-JP') { playOnline(text, btn, token); return; }
+      setBusy(btn, false);
+      toast(`当前设备无法朗读${SPEECH_LANGUAGES[language]}，请检查系统语音设置`);
+    };
     const voices = hasSynth ? speechSynthesis.getVoices() : [];
-    if (!hasSynth || (voices.length && !jaVoice)) return playOnline(text, btn, token);
+    const voice = pickVoice(voices, language);
+    if (!hasSynth || (voices.length && !voice)) { fallback(); return; }
     const u = new SpeechSynthesisUtterance(text);
-    u.lang = 'ja-JP'; u.rate = 0.9;
-    if (jaVoice) u.voice = jaVoice;
+    u.lang = voice?.lang || language;
+    u.rate = 0.9;
+    if (voice) u.voice = voice;
     let started = false;
     u.onstart = () => { started = true; };
-    u.onend = () => token === speakToken && setBusy(btn, false);
-    u.onerror = () => { if (token === speakToken && !started) playOnline(text, btn, token); };
+    u.onend = () => token === speakToken && !fallbackStarted && setBusy(btn, false);
+    u.onerror = () => {
+      if (token !== speakToken) return;
+      if (!started) fallback();
+      else setBusy(btn, false);
+    };
     speechSynthesis.speak(u);
-    setTimeout(() => { if (token === speakToken && !started && !speechSynthesis.speaking) { speechSynthesis.cancel(); playOnline(text, btn, token); } }, 1500);
+    setTimeout(() => {
+      if (token === speakToken && !started && !speechSynthesis.speaking && !fallbackStarted) {
+        fallback();
+        speechSynthesis.cancel();
+      }
+    }, 1500);
   }
 
   // ================================================================ 音效 / 震动 / 动效
@@ -376,6 +403,12 @@
   }
   const itemKana = item => item.kana || reading(item.jp);
 
+  function questionSpeechLanguage(deck, isJapanese) {
+    const language = deck.speechLanguage || 'auto';
+    if (language === 'off') return null;
+    return language === 'auto' ? (isJapanese ? 'ja-JP' : null) : language;
+  }
+
   function buildQuestion(unit) {
     const deck = unit.deck;
     if (unit.type === 'mcq') {
@@ -384,12 +417,15 @@
       const ordered = q.shuffle === false ? opts : shuffle(opts);
       const ans = ordered.find(o => o.ok);
       const isJa = HAS_KANA.test(q.q);
+      const speechLanguage = questionSpeechLanguage(deck, isJa);
       return {
         unit, kind: q.kind || (isJa ? '语法 · 选择' : '选择题'),
         stemHtml: rich(q.q), stemClass: plain(q.q).length <= 8 ? 'mid' : 'text', prompt: q.prompt || '',
         options: ordered.map(o => ({ html: o.html, ok: o.ok, jp: HAS_KANA.test(o.plain) })),
         answerHtml: ans ? ans.html : '', explainHtml: q.explain ? rich(q.explain, { blank: false }) : '',
-        speakText: isJa && ans ? plain(q.q).replace(/_{2,}|＿{2,}/g, ans.plain) : '', speakBefore: false,
+        speechLanguage,
+        speakText: speechLanguage && ans ? plain(q.speechText || q.q).replace(/_{2,}|＿{2,}/g, ans.plain) : '',
+        speakBefore: false,
       };
     }
     const { item, mode } = unit;
@@ -399,11 +435,13 @@
     const distract = shuffle(pool.filter(x => plain(x.jp) !== pj && x.zh !== item.zh && (mode !== 'reading' || itemKana(x) !== itemKana(item)))).slice(0, 3);
     const all = shuffle([item, ...distract]);
     const wordHtml = autoRuby(item.jp, item.kana);
+    const speechLanguage = questionSpeechLanguage(deck, true);
     const base = {
       unit, kind: names.kind, prompt: names.prompt,
       answerHtml: `<span class="jp">${wordHtml}</span>　${esc(item.zh)}`,
       explainHtml: item.note ? rich(item.note, { blank: false }) : '',
-      speakText: itemKana(item) || pj,
+      speechLanguage,
+      speakText: !speechLanguage ? '' : speechLanguage === 'ja-JP' ? itemKana(item) || pj : pj,
     };
     if (mode === 'jp2zh') return { ...base, stemHtml: wordHtml, stemClass: 'big jp', speakBefore: true, options: all.map(x => ({ html: esc(x.zh), ok: x === item })) };
     if (mode === 'zh2jp') return { ...base, stemHtml: esc(item.zh), stemClass: 'mid', speakBefore: false, options: all.map(x => ({ html: autoRuby(x.jp, x.kana), ok: x === item, jp: true })) };
@@ -841,6 +879,7 @@
           ${catalog.local.map(deckCard).join('')}
           <button class="deck-card pbox pbtn" data-import-deck><div class="badge">＋</div>
             <div class="meta"><div class="name">导入题库</div><div class="desc">选择本地 JSON 文件</div></div></button>
+          ${deckLanguageField()}
           <input type="file" accept=".json,application/json" data-deck-file hidden>
         </div>
         <h3>专项训练</h3>
@@ -925,7 +964,7 @@
       </div>`;
     $app.querySelectorAll('.opt').forEach(b => b.onclick = () => answer(+b.dataset.i));
     const sp = $app.querySelector('[data-speak]');
-    if (sp) sp.onclick = () => speak(q.speakText, sp);
+    if (sp) sp.onclick = () => speak(q.speakText, sp, q.speechLanguage);
     bindVisitor();
     $app.querySelector('[data-quit]').onclick = async () => {
       if (!(session.pos === 0 && !session.answered) && !(await askConfirm('退出本轮练习？', '已答的题和获得的金币会保留，完成本轮后才能领取小鱼干等奖励。', '退出', '继续答题'))) return;
@@ -997,8 +1036,8 @@
         ${q.explainHtml ? `<div class="explain">${q.explainHtml}</div>` : ''}
       </div>`;
     const s2 = $app.querySelector('[data-speak2]');
-    if (s2) s2.onclick = () => speak(q.speakText, s2);
-    if (settings.autoSpeak && q.speakText) speak(q.speakText, s2);
+    if (s2) s2.onclick = () => speak(q.speakText, s2, q.speechLanguage);
+    if (settings.autoSpeak && q.speakText) speak(q.speakText, s2, q.speechLanguage);
     $app.querySelector('.qbar').innerHTML = qbarHTML().replace('class="cur"', `class="${ok ? 'ok' : 'ng'}"`);
     $app.querySelector('.counter').textContent = `${session.pos + 1}/${session.queue.length}`;
     const last = session.pos + 1 >= session.queue.length;
@@ -1345,11 +1384,21 @@
     return `<div class="seg" data-set="${name}">${opts.map(([v, l]) => `<button data-v="${v}" class="${String(settings[name]) === String(v) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
   }
   // 导入文件沿用仓库题库格式，只保存答题功能使用的字段。
-  function validateLocalDeck(d) {
+  function deckLanguageField() {
+    return `<label class="set-row"><span>导入时的朗读语言</span>
+      <select data-deck-language>${Object.entries(SPEECH_LANGUAGES).map(([key, name]) =>
+        `<option value="${key}">${esc(name)}</option>`).join('')}</select></label>`;
+  }
+
+  function validateLocalDeck(d, selectedLanguage = 'auto') {
     const isText = v => typeof v === 'string' && v.trim().length > 0;
     const isObject = v => v && typeof v === 'object' && !Array.isArray(v);
     if (!isObject(d) || !isText(d.id) || !/^[a-z0-9][a-z0-9-]*$/.test(d.id) || !isText(d.title)) {
       throw new Error('请提供题库名称 title 和题库 ID（只用小写字母、数字和连字符）');
+    }
+    const speechLanguage = selectedLanguage === 'auto' ? (d.speechLanguage ?? 'auto') : selectedLanguage;
+    if (typeof speechLanguage !== 'string' || !Object.hasOwn(SPEECH_LANGUAGES, speechLanguage)) {
+      throw new Error('不支持题库里的朗读语言，请在导入时选择日语、英语、西班牙语或关闭');
     }
     const { vocab = [], questions = [] } = d;
     if (!Array.isArray(vocab) || !Array.isArray(questions) || (!vocab.length && !questions.length)) {
@@ -1387,21 +1436,24 @@
       if (ids.has(id)) fail('的 ID 或题目内容重复');
       ids.add(id);
       return { id, q: q.q, options: q.options, answer, explain: isText(q.explain) ? q.explain : '',
-        kind: isText(q.kind) ? q.kind : '', prompt: isText(q.prompt) ? q.prompt : '', shuffle: q.shuffle !== false };
+        kind: isText(q.kind) ? q.kind : '', prompt: isText(q.prompt) ? q.prompt : '',
+        speechText: isText(q.speechText) ? q.speechText : '', shuffle: q.shuffle !== false };
     });
     return { id: d.id, title: d.title.trim(), description: isText(d.description) ? d.description : '',
       icon: isText(d.icon) ? d.icon : '本', color: Object.hasOwn(ACCENTS, d.color) ? d.color : 'ai',
-      vocabModes: [...new Set(modes)], vocab: cleanVocab, questions: cleanQuestions };
+      speechLanguage, vocabModes: [...new Set(modes)], vocab: cleanVocab, questions: cleanQuestions };
   }
 
   function bindDeckImport(root) {
     const button = root.querySelector('[data-import-deck]');
     const input = root.querySelector('[data-deck-file]');
+    const language = root.querySelector('[data-deck-language]');
     button.onclick = () => input.click();
     input.onchange = async () => {
       const file = input.files[0];
       input.value = '';
       if (!file) return;
+      const selectedLanguage = language.value;
       button.disabled = true;
       try {
         let data;
@@ -1409,7 +1461,7 @@
         try { data = JSON.parse(content); }
         catch { throw new Error('文件不是有效的 JSON，请参考题库模板'); }
         if (data?.app === 'quiz-book') throw new Error('这是进度备份，请用「设置 → 导入备份」');
-        const deck = validateLocalDeck(data);
+        const deck = validateLocalDeck(data, selectedLanguage);
         if (localDecks.some(d => d.id === deck.id) &&
             !(await askConfirm(`替换「${deck.title}」？`, '同 ID 的本地题库会被替换，题目 ID 相同的练习记录会保留。', '替换'))) return;
         saveLocalDecks([...localDecks.filter(d => d.id !== deck.id), deck]);
@@ -1424,7 +1476,7 @@
 
   function exportDeckTemplate() {
     downloadJSON({
-      id: 'my-practice', title: '我的练习',
+      id: 'my-practice', title: '我的练习', speechLanguage: 'auto',
       questions: [{
         q: '日本的首都是哪里？', options: ['东京', '大阪', '名古屋', '京都'], answer: 0,
         explain: '东京是日本的首都。',
@@ -1455,7 +1507,7 @@
         let decks;
         if (d.localDecks !== undefined) {
           if (!Array.isArray(d.localDecks)) throw new Error('备份中的本地题库格式不正确');
-          decks = d.localDecks.map(validateLocalDeck);
+          decks = d.localDecks.map(deck => validateLocalDeck(deck));
           if (new Set(decks.map(deck => deck.id)).size !== decks.length) throw new Error('备份中的题库 ID 重复');
         }
         if (!(await askConfirm(`导入 ${String(d.at || '').slice(0, 10)} 的备份？`,
@@ -1479,7 +1531,7 @@
       <div class="settings">
         <div class="set-group pbox">
           <div class="set-row"><div class="l">假名注音<small>汉字上方的平假名读音</small></div>${seg('furigana', [['always', '一直'], ['after', '答后']])}</div>
-          <div class="set-row"><div class="l">答题后自动朗读<small>没有日语语音时用在线发音</small></div>${seg('autoSpeak', [['false', '关'], ['true', '开']])}</div>
+          <div class="set-row"><div class="l">答题后自动朗读<small>日语可用在线备用语音，英语和西班牙语使用系统语音</small></div>${seg('autoSpeak', [['false', '关'], ['true', '开']])}</div>
           <div class="set-row"><div class="l">音效</div>${seg('sfx', [['false', '关'], ['true', '开']])}</div>
           <div class="set-row"><div class="l">音效风格<small>点一下试听</small></div>${seg('sound', Object.entries(SOUND_PACKS).map(([k, v]) => [k, v.name]))}</div>
           <div class="set-row"><div class="l">震动反馈<small>仅部分安卓手机支持</small></div>${seg('haptics', [['false', '关'], ['true', '开']])}</div>
@@ -1490,6 +1542,7 @@
         </div>
         <div class="set-group pbox">
           <button class="set-row pbtn" data-import-deck><div class="l">导入题库<small>选取 JSON 文件，题库只保存在当前浏览器</small></div>▶</button>
+          ${deckLanguageField()}
           <input type="file" accept=".json,application/json" data-deck-file hidden>
           <button class="set-row pbtn" data-deck-template><div class="l">下载题库模板<small>按模板填写题目和正确答案</small></div>▶</button>
         </div>
