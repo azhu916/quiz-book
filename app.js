@@ -11,7 +11,7 @@
     get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
   };
-  const DEFAULT_SETTINGS = { furigana: 'always', autoSpeak: false, roundSize: 20, sfx: true, haptics: true, sound: 'soft', backgroundMusic: false };
+  const DEFAULT_SETTINGS = { furigana: 'always', autoSpeak: false, roundSize: 20, sfx: true, haptics: true, sound: 'soft', backgroundMusic: false, backgroundMusicVolume: 16 };
   let settings = Object.assign({}, DEFAULT_SETTINGS, LS.get('kb.settings', {}));
   let progress = LS.get('kb.progress', {});   // 题目 key -> {b 盒子, d 到期, c 对, w 错, t}
   let days = LS.get('kb.days', {});           // 日期 -> 答题数
@@ -43,6 +43,7 @@
 
   // 发布时在数组开头添加本次更新，设置页会显示最新一条的版本号。
   const RELEASE_NOTES = [
+    { version: '2026.12.2', changes: ['新增背景音乐音量滑块。'] },
     {
       version: '2026.12.1',
       changes: ['新增更新日志'],
@@ -181,17 +182,41 @@
     license: 'https://creativecommons.org/licenses/by/3.0/',
   };
   let backgroundAudio = null;
+  let backgroundGain = null;
+
+  function backgroundVolume() {
+    const value = settings.backgroundMusicVolume;
+    return Number.isFinite(value) ? Math.min(100, Math.max(0, Math.round(value))) : DEFAULT_SETTINGS.backgroundMusicVolume;
+  }
+
+  function applyBackgroundVolume() {
+    if (!backgroundAudio) return;
+    const volume = backgroundVolume() / 100;
+    if (backgroundGain) backgroundGain.gain.value = volume;
+    else backgroundAudio.volume = volume;
+  }
 
   function playBackgroundMusic() {
     if (settings.backgroundMusic !== true || (backgroundAudio && !backgroundAudio.paused)) return;
     if (!backgroundAudio) {
-      backgroundAudio = new Audio(BACKGROUND_TRACK.url);
+      backgroundAudio = new Audio();
       backgroundAudio.loop = true;
-      backgroundAudio.volume = 0.16;
+      // 部分移动浏览器忽略媒体元素的 volume，改用 Web Audio 的增益节点。
+      backgroundAudio.volume = 0.5;
+      if (backgroundAudio.volume !== 0.5 && AC) {
+        ac = ac || new AC();
+        backgroundAudio.crossOrigin = 'anonymous';
+        backgroundGain = ac.createGain();
+        ac.createMediaElementSource(backgroundAudio).connect(backgroundGain);
+        backgroundGain.connect(ac.destination);
+      }
+      applyBackgroundVolume();
+      backgroundAudio.src = BACKGROUND_TRACK.url;
       backgroundAudio.addEventListener('error', () => {
         if (settings.backgroundMusic === true) toast('背景音乐加载失败，请检查网络');
       });
     }
+    if (backgroundGain && ac.state === 'suspended') ac.resume().catch(() => {});
     if (backgroundAudio.error) backgroundAudio.load();
     backgroundAudio.play().catch(error => {
       if (settings.backgroundMusic === true && error.name === 'NotAllowedError') toast('请再点一下页面以播放背景音乐');
@@ -1551,6 +1576,7 @@
         pet = migratePet(d.pet || newPet());
         saveSettings(); saveProgress(); savePet();
         if (settings.backgroundMusic !== true) backgroundAudio?.pause();
+        applyBackgroundVolume();
         sim = null;
         toast('导入成功'); viewSettings();
       } catch (e) { toast('导入失败：' + e.message); }
@@ -1566,6 +1592,11 @@
           <div class="set-row"><div class="l">假名注音<small>汉字上方的平假名读音</small></div>${seg('furigana', [['always', '一直'], ['after', '答后']])}</div>
           <div class="set-row"><div class="l">答题后自动朗读<small>日语可用在线备用语音，英语和西班牙语使用系统语音</small></div>${seg('autoSpeak', [['false', '关'], ['true', '开']])}</div>
           <div class="set-row"><div class="l">背景音乐<small><a href="${BACKGROUND_TRACK.source}" target="_blank" rel="noopener">Smooth Lovin</a> · Kevin MacLeod · <a href="${BACKGROUND_TRACK.license}" target="_blank" rel="noopener">CC BY 3.0</a></small></div>${seg('backgroundMusic', [['false', '关'], ['true', '开']])}</div>
+          <label class="set-row">
+            <span class="l">背景音乐音量</span>
+            <input type="range" min="0" max="100" step="1" value="${backgroundVolume()}" data-background-volume style="width:min(36vw, 180px); min-width:0; accent-color:var(--blue)">
+            <output data-background-volume-value style="min-width:4ch; text-align:right">${backgroundVolume()}%</output>
+          </label>
           <div class="set-row"><div class="l">音效</div>${seg('sfx', [['false', '关'], ['true', '开']])}</div>
           <div class="set-row"><div class="l">音效风格<small>点一下试听</small></div>${seg('sound', Object.entries(SOUND_PACKS).map(([k, v]) => [k, v.name]))}</div>
           <div class="set-row"><div class="l">震动反馈<small>仅部分安卓手机支持</small></div>${seg('haptics', [['false', '关'], ['true', '开']])}</div>
@@ -1602,6 +1633,14 @@
       viewSettings();
       if (k === 'sound') setTimeout(fx.correct, 30);
     }));
+    const volumeInput = $app.querySelector('[data-background-volume]');
+    const volumeValue = $app.querySelector('[data-background-volume-value]');
+    volumeInput.oninput = () => {
+      settings.backgroundMusicVolume = volumeInput.valueAsNumber;
+      volumeValue.textContent = backgroundVolume() + '%';
+      applyBackgroundVolume();
+      saveSettings();
+    };
     bindDeckImport($app);
     $app.querySelector('[data-deck-template]').onclick = exportDeckTemplate;
     $app.querySelector('[data-export]').onclick = exportBackup;
